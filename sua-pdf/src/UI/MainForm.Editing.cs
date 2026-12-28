@@ -116,6 +116,11 @@ namespace SuaPdf.UI
 
             side.Pressed += delegate(string what) { Guard(delegate { OnCommand(what); }); };
             side.FontPicked += delegate(FontChoice c) { Guard(delegate { PickFont(c); }); };
+            side.FontBox.DropDownClosed += delegate
+            {
+                // What is typed next belongs on the page, not into the list. Windows is still busy with closing it.
+                BeginInvoke((Action)delegate { if (side.FontBox.Focused && !side.FontBox.DroppedDown) Refocus(); });
+            };
             side.SizeBox.Changed += delegate(double v) { Guard(delegate { SetSize(v); }); };
             side.AngleBox.Changed += delegate(double v) { Guard(delegate { SetAngle(v); }); };
             side.SizeBox.Done += Refocus;
@@ -539,20 +544,23 @@ namespace SuaPdf.UI
             {
                 if (line.Visible)
                 {
-                    line.Tell(result == null || result.Notes.Count == 0 ? null : string.Join(". ", Distinct(result.Notes)) + ".", true);
+                    line.Tell(result == null || result.Notes.Count == 0 ? null : Said(result.Notes), true);
                     PlaceLineBox();
                 }
-                else if (result != null && result.Notes.Count > 0) notice.Tell(Mood.Warn, string.Join(". ", Distinct(result.Notes)) + ".");
+                else if (result != null && result.Notes.Count > 0) notice.Tell(Mood.Warn, Said(result.Notes));
             }
             UpdateBar();
         }
 
-        private static string[] Distinct(List<string> list)
+        /// <summary>What there is to say about fonts, everything once and not too much of it.</summary>
+        private static string Said(List<string> notes)
         {
             List<string> r = new List<string>();
-            foreach (string s in list)
+            foreach (string s in notes)
                 if (!r.Contains(s)) r.Add(s);
-            return r.ToArray();
+            int more = r.Count - 3;
+            if (more > 0) r.RemoveRange(3, more);
+            return string.Join(". ", r.ToArray()) + (more > 0 ? ". Còn " + more + " chỗ tương tự." : ".");
         }
 
         /// <summary>Finds what was selected in the page as it is after the change.</summary>
@@ -861,7 +869,7 @@ namespace SuaPdf.UI
             canvas.Reload();
             if (pages < 0) notice.Tell(Mood.Info, "Đã dừng, chưa có trang nào thay đổi.");
             else if (pages == 0) notice.Tell(Mood.Info, "Không trang nào khác có nội dung giống như vậy.");
-            else notice.Tell(notes.Count > 0 ? Mood.Warn : Mood.Info, "Đã sửa thêm " + items + " chỗ trên " + pages + " trang. " + string.Join(". ", notes.ToArray()));
+            else notice.Tell(notes.Count > 0 ? Mood.Warn : Mood.Info, "Đã sửa thêm " + items + " chỗ trên " + pages + " trang." + (notes.Count > 0 ? " " + Said(notes) : ""));
             UpdateBar();
         }
 
@@ -908,7 +916,7 @@ namespace SuaPdf.UI
                 }
             });
             canvas.Reload();
-            if (r.Notes.Count > 0) notice.Tell(Mood.Warn, string.Join(". ", Distinct(r.Notes)) + ". Bấm tiếp dòng khác, hoặc Esc để dừng.", "Xong", delegate { EndBrush(); }, null, null);
+            if (r.Notes.Count > 0) notice.Tell(Mood.Warn, Said(r.Notes) + " Bấm tiếp dòng khác, hoặc Esc để dừng.", "Xong", delegate { EndBrush(); }, null, null);
         }
 
         private static string Short(string s)

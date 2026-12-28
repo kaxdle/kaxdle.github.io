@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Text;
 using System.Windows.Forms;
 using SuaPdf.Core;
 
@@ -19,6 +20,92 @@ namespace SuaPdf.UI
         public DocFont Own;
         public string Family;
         public override string ToString() { return Name; }
+    }
+
+    /// <summary>
+    /// The list of fonts. Typing finds a name by its first letters; Windows does that only for lists in alphabetical order
+    /// and goes by single letters here. The font never changes by accident, like when the wheel passes over the closed list.
+    /// </summary>
+    internal sealed class FontList : ComboBox
+    {
+        private string typed = "";
+        private int last, before;
+
+        protected override void OnDropDown(EventArgs e)
+        {
+            typed = "";
+            before = SelectedIndex;
+            base.OnDropDown(e);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Escape && DroppedDown) SelectedIndex = before;
+            base.OnKeyDown(e);
+        }
+
+        protected override void OnKeyPress(KeyPressEventArgs e)
+        {
+            base.OnKeyPress(e);
+            if (e.Handled || e.KeyChar < ' ' && e.KeyChar != '\b') return;
+            e.Handled = true;
+            if (!DroppedDown) return;
+            if (unchecked(Environment.TickCount - last) > 1200) typed = "";
+            last = Environment.TickCount;
+            if (e.KeyChar != '\b') typed += e.KeyChar;
+            else if (typed.Length > 0) typed = typed.Remove(typed.Length - 1);
+            List<string> names = new List<string>();
+            foreach (object o in Items) names.Add(o.ToString());
+            int found = Find(names, typed, SelectedIndex);
+            if (found >= 0) SelectedIndex = found;
+        }
+
+        /// <summary>The name that fits best to what has been typed, or -1.</summary>
+        public static int Find(List<string> names, string typed, int current)
+        {
+            string want = Letters(typed);
+            if (want.Length == 0) return -1;
+            List<string> all = names.ConvertAll<string>(Letters);
+            int n = all.IndexOf(want);
+            if (n < 0) n = all.FindIndex(delegate(string x) { return x.StartsWith(want, StringComparison.Ordinal); });
+            // The same letter again and again goes through the names that begin with it.
+            for (int i = 1; n < 0 && want.Trim(want[0]).Length == 0 && i <= all.Count; i++)
+                if (all[(current + i) % all.Count].StartsWith(want.Substring(0, 1), StringComparison.Ordinal)) n = (current + i) % all.Count;
+            if (n < 0) n = all.FindIndex(delegate(string x) { return x.Contains(want); });
+            if (n >= 0 || Encoding.UTF8.GetByteCount(typed) == typed.Length) return n;
+            // A Vietnamese keyboard program makes "Ảial" or "Ẩil" of Arial: the same keys in another order.
+            foreach (string w in new[] { want, want.Replace("uw", "w") })
+            {
+                string keys = InOrder(w);
+                n = all.FindIndex(delegate(string x) { return InOrder(x) == keys; });
+                if (n < 0) n = all.FindIndex(delegate(string x) { return x.Length > keys.Length && InOrder(x.Substring(0, keys.Length)) == keys; });
+                if (n >= 0) break;
+            }
+            return n;
+        }
+
+        /// <summary>Small letters and digits only, accents as the keys that make them in Telex.</summary>
+        private static string Letters(string s)
+        {
+            StringBuilder b = new StringBuilder();
+            char letter = ' ';
+            foreach (char c in s.ToLowerInvariant().Normalize(NormalizationForm.FormD))
+            {
+                int mark = "\u0301\u0300\u0309\u0303\u0323\u0306\u031B".IndexOf(c);
+                if (mark >= 0) b.Append("sfrxjww"[mark]);
+                else if (c == '\u0302') b.Append(letter);
+                else if (c == 'đ') b.Append("dd");
+                else if (char.IsLetterOrDigit(c)) b.Append(letter = c);
+            }
+            return b.ToString();
+        }
+
+        private static string InOrder(string s)
+        {
+            char[] c = s.ToCharArray();
+            Array.Sort(c);
+            return new string(c);
+        }
     }
 
     /// <summary>A box to tick.</summary>
@@ -188,7 +275,7 @@ namespace SuaPdf.UI
         private readonly Label title, about, fontNote, keepLabel, alphaLabel, alphaValue, angleLabel, layersLabel, help;
         private readonly List<Control> rows = new List<Control>();
 
-        public readonly ComboBox FontBox;
+        public readonly FontList FontBox;
         public readonly FlatButton BoldButton, ItalicButton, Respace, Front, Brush, Remove, Everywhere, Extra;
         public readonly NumberBox SizeBox, AngleBox;
         public readonly Swatch Ink;
@@ -215,10 +302,17 @@ namespace SuaPdf.UI
 
             title = Say(Theme.Bold, Theme.Text);
             about = Say(Theme.Small, Theme.Dim);
-            FontBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, DrawMode = DrawMode.OwnerDrawFixed, FlatStyle = FlatStyle.System, Font = Theme.Normal, MaxDropDownItems = 18, ItemHeight = Theme.Px(20), TabStop = false, AccessibleName = "Font" };
+            FontBox = new FontList { DropDownStyle = ComboBoxStyle.DropDownList, DrawMode = DrawMode.OwnerDrawFixed, FlatStyle = FlatStyle.System, Font = Theme.Normal, MaxDropDownItems = 18, ItemHeight = Theme.Px(20), TabStop = false, AccessibleName = "Font" };
             FontBox.DrawItem += DrawFont;
             FontBox.SelectionChangeCommitted += delegate { FontChosen(); };
             FontBox.DropDownClosed += delegate { FontChosen(); };
+            FontBox.MouseWheel += delegate(object s, MouseEventArgs e)
+            {
+                HandledMouseEventArgs h = e as HandledMouseEventArgs;
+                if (h == null || FontBox.DroppedDown) return;
+                h.Handled = true;
+                OnMouseWheel(new MouseEventArgs(e.Button, e.Clicks, e.X, e.Y, e.Delta));
+            };
             Controls.Add(FontBox);
             fontNote = Say(Theme.Small, Theme.Dim);
             BoldButton = Button(Icon.None, "B", "Đậm (Ctrl+B)", "bold");

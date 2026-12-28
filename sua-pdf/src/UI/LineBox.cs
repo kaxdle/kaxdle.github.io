@@ -89,9 +89,14 @@ namespace SuaPdf.UI
             Visible = true;
             BringToFront();
             Focus();
-            box.Focus();
             box.Select(Math.Min(from, text.Length), length);
             Tell(null, false);
+        }
+
+        protected override void OnGotFocus(EventArgs e)
+        {
+            base.OnGotFocus(e);
+            box.Focus();
         }
 
         /// <summary>Continues with the text as it is now, for instance after the font was changed.</summary>

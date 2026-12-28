@@ -37,6 +37,7 @@ public static class Ui
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr h, int m, IntPtr w, StringBuilder l);
 
     public static IntPtr Window;
 
@@ -101,6 +102,23 @@ public static class Ui
                 return "  says: " + p.Key;
             }
         throw new Exception("The program does not say '" + start + "'. There are: " + string.Join(" | ", List()));
+    }
+
+    /// <summary>Fails unless the font list shows a name that begins like this.</summary>
+    public static string Font(string start)
+    {
+        string name = "";
+        EnumChildWindows(Window, delegate(IntPtr h, IntPtr l)
+        {
+            StringBuilder s = new StringBuilder(200);
+            GetClassName(h, s, s.Capacity);
+            if (s.ToString().IndexOf("COMBOBOX", StringComparison.OrdinalIgnoreCase) < 0) return true;
+            SendMessage(h, 0xD, (IntPtr)200, s);
+            name = s.ToString();
+            return false;
+        }, IntPtr.Zero);
+        if (!name.StartsWith(start)) throw new Exception("The font is '" + name + "' instead of '" + start + "'");
+        return "  font: " + name;
     }
 
     static void Reach(string text, int x, int y)
@@ -176,6 +194,13 @@ public static class Ui
         Thread.Sleep(500);
     }
 
+    public static void Wheel(int x, int y, int by)
+    {
+        Move(x, y);
+        Mouse(0x800, by);
+        Thread.Sleep(300);
+    }
+
     public static void Drag(int x, int y, int tx, int ty)
     {
         Move(x, y);
@@ -236,7 +261,7 @@ public static class Ui
         ManualResetEvent ready = new ManualResetEvent(false);
         Thread t = new Thread(delegate()
         {
-            f = new System.Windows.Forms.Form { StartPosition = System.Windows.Forms.FormStartPosition.Manual, Bounds = new Rectangle(760, 540, 200, 150), TopMost = true, ShowInTaskbar = false };
+            f = new System.Windows.Forms.Form { StartPosition = System.Windows.Forms.FormStartPosition.Manual, Bounds = new Rectangle(760, 540, 200, 150), TopMost = true, ShowInTaskbar = false, Text = "drag from here" };
             f.MouseDown += delegate
             {
                 System.Windows.Forms.DataObject d = new System.Windows.Forms.DataObject(System.Windows.Forms.DataFormats.FileDrop, new[] { file });
@@ -248,11 +273,14 @@ public static class Ui
         t.SetApartmentState(ApartmentState.STA);
         t.Start();
         ready.WaitOne(8000);
+        // This script was started without a window, and Windows then hides the first one that it opens.
+        f.Invoke((System.Windows.Forms.MethodInvoker)delegate { f.Hide(); f.Show(); });
         Thread.Sleep(500);
         Point to = At(x, y);
         SetCursorPos(860, 640);
         Mouse(1, 0);
         Thread.Sleep(200);
+        if (TextOf(WindowFromPoint(new Point(860, 640))) != f.Text) throw new Exception("The window to drag from is not there");
         Mouse(2, 0);
         Thread.Sleep(300);
         for (int i = 1; i <= 10; i++)
@@ -535,11 +563,28 @@ Try-Part 'font and save as' {
     Click-Page 150 520
     [Ui]::Click(830, 98)
     Shot 'fonts'
+    # Looking for a font and thinking better of it changes nothing, and neither does the wheel over the closed list.
+    [Ui]::Type('geo')
+    Shot 'font-search'
+    [Ui]::Font('Georgia')
+    [Ui]::Press($ESC)
+    [Ui]::Font('LiberationSerif')
+    [Ui]::Wheel(830, 98, -240)
+    [Ui]::Font('LiberationSerif')
+    [Ui]::Click(830, 98)
     [Ui]::Type('Arial')
     [Ui]::Press($ENTER)
     Start-Sleep -Milliseconds 300
+    [Ui]::Font('Arial')
+    # What is typed next goes into the line again.
+    [Ui]::Press(0x23)
+    [Ui]::Type('!')
+    [Ui]::From('Cỡ chữ', 20, 15)
+    Retype '14'
+    [Ui]::Press($ENTER)
+    [Ui]::Type('?')
     Shot 'font-chosen'
-    $a = At 150 499; [Ui]::RightClick($a[0], $a[1])
+    $a = At 150 541; [Ui]::RightClick($a[0], $a[1])
     Shot 'menu'
     [Ui]::Press($ESC)
     $new = Join-Path (Resolve-Path $Out).Path 'ban-moi.pdf'
@@ -551,7 +596,7 @@ Try-Part 'font and save as' {
     Start-Sleep -Milliseconds 1200
     Shot 'saved-as'
     Stop-App
-    Expect 'Địa chỉ: Số 12' $new
+    Expect '14.0pt ---- [ArialMT] Địa chỉ: Số 12, ngõ 34, phố Huế, Hà Nội!?' $new
 }
 # Defender can keep programs that it does not know from changing documents. It is off unless someone switches it on.
 Try-Part 'protected folder' {
@@ -559,9 +604,18 @@ Try-Part 'protected folder' {
     New-Item -ItemType Directory -Force $docs | Out-Null
     Start-App 'hop-dong.pdf' 'bao-ve.pdf' 595.3 841.9 $Exe $docs
     $before = (Get-FileHash $file).Hash
+    Add-MpPreference -ControlledFolderAccessProtectedFolders $docs
     Set-MpPreference -EnableControlledFolderAccess Enabled
-    Start-Sleep -Milliseconds 4000
     "  protection of $docs is $((Get-MpPreference).EnableControlledFolderAccess) (1 means on)"
+    $kept = $false
+    for ($i = 0; $i -lt 12 -and -not $kept; $i++) {
+        if ($i) { Start-Sleep -Seconds 3 }
+        $probe = Join-Path $docs "thu-$i.pdf"
+        & $Tests edit (Join-Path $Samples 'toan-tu.pdf') 1 $probe 2>&1 | Out-Null
+        $kept = -not (Test-Path $probe)
+        Remove-Item $probe -ErrorAction SilentlyContinue
+    }
+    "  another unknown program is kept from writing there: $kept (try $i)"
     Click-Page 150 541
     Retype 'Sửa trong thư mục được bảo vệ'
     [Ui]::Press($ENTER)

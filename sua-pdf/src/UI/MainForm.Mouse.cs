@@ -675,7 +675,7 @@ namespace SuaPdf.UI
             canvas.Invalidate();
             if (line.Visible)
             {
-                line.Tell(result == null || result.Notes.Count == 0 ? null : string.Join(". ", Distinct(result.Notes)) + ".", true);
+                line.Tell(result == null || result.Notes.Count == 0 ? null : Said(result.Notes), true);
                 PlaceLineBox();
             }
             UpdateBar();

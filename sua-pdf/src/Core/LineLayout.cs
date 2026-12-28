@@ -115,6 +115,7 @@ namespace SuaPdf.Core
         private readonly FontLibrary library;
         private readonly EmbeddedFonts embedded;
         private readonly List<string> notes;
+        private readonly Dictionary<string, string> borrowed = new Dictionary<string, string>();
         private readonly bool respaced;
         private readonly DocFont wanted;
         private readonly Edge keep;
@@ -136,6 +137,7 @@ namespace SuaPdf.Core
             respaced = change.Respace || wanted != null;
             List<Unit> units = BuildUnits();
             ChooseFonts(units);
+            foreach (KeyValuePair<string, string> p in borrowed) Note(p.Key.Replace("\0", Few(p.Value)));
             Place(units);
         }
 
@@ -231,7 +233,7 @@ namespace SuaPdf.Core
                     if (IsOldGap(u) || IsPlaceholder(u.Text)) continue;
                     FontFace face = change.Font.Has(u.Text) ? change.Font : library.FindSimilar(u.Style.State.Font, u.Text);
                     if (face == null) continue;
-                    if (face != change.Font) Note("“" + u.Text + "” không có trong " + change.Font + ", dùng " + face);
+                    if (face != change.Font) Borrow(change.Font + " thiếu “\0”, chỗ này dùng " + face, u.Text);
                     Retype(units, i, face);
                 }
                 return;
@@ -333,8 +335,8 @@ namespace SuaPdf.Core
             // The very same typeface is installed: fill in just the missing glyphs, nobody can tell.
             bool exact = same != null && same.Has(needed);
             FontFace face = exact ? same : line.Vertical ? null : library.FindSimilar(font, all) ?? library.FindSimilar(font, needed);
-            if (face == null) Note("Máy không có font nào chứa “" + needed + "”, ký tự này bị bỏ qua");
-            else if (!exact && needed.Length > 0) Note((font.Name.Length > 0 ? "Font gốc " + font.Name : "Font gốc") + " thiếu “" + needed + "”, chỗ này dùng " + face);
+            if (face == null) Borrow("Máy không có font nào chứa “\0”, ký tự này bị bỏ qua", needed);
+            else if (!exact && needed.Length > 0) Borrow((font.Name.Length > 0 ? "Font gốc " + font.Name : "Font gốc") + " thiếu “\0”, chỗ này dùng " + face, needed);
             for (int i = to - 1; face != null && i >= from; i--)
             {
                 Unit u = units[i];
@@ -349,6 +351,24 @@ namespace SuaPdf.Core
         private void Note(string s)
         {
             if (!notes.Contains(s)) notes.Add(s);
+        }
+
+        /// <summary>Remembers characters about which the same is to be said, with a zero character for them. Comes from the end of the line.</summary>
+        private void Borrow(string saying, string characters)
+        {
+            string later;
+            borrowed.TryGetValue(saying, out later);
+            StringBuilder once = new StringBuilder();
+            foreach (string c in Characters(characters + later))
+                if (once.ToString().IndexOf(c, StringComparison.Ordinal) < 0) once.Append(c);
+            borrowed[saying] = once.ToString();
+        }
+
+        private static string Few(string s)
+        {
+            List<string> all = new List<string>(Characters(s));
+            string few = string.Join(" ", all.GetRange(0, Math.Min(12, all.Count)).ToArray());
+            return all.Count > 12 ? few + " …" : few;
         }
 
         // ---------------------------------------------------------------- positions
