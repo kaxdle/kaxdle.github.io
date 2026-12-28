@@ -218,7 +218,7 @@ namespace SuaPdf.Core
             return a.State.Font == b.State.Font && Math.Abs(a.State.FontSize - b.State.FontSize) < 1e-6 && a.State.Fill.Argb == b.State.Fill.Argb;
         }
 
-        private static bool IsPlaceholder(string s) { return s.Length == 1 && s[0] >= '\uE000' && s[0] <= '\uF8FF'; }
+        private static bool IsPlaceholder(string s) { return s.Length == 1 && PdfFont.IsPlaceholder(s[0]); }
 
         private void ChooseFonts(List<Unit> units)
         {

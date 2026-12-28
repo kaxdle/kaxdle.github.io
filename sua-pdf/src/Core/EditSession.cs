@@ -328,9 +328,18 @@ namespace SuaPdf.Core
                 if (left-- == 0) break;
                 PageModel a = models[p] ?? Parse(p), b = PageParser.Parse(d, d.Pages[p]);
                 bool same = a.Texts.Count == b.Texts.Count && a.Shapes.Count == b.Shapes.Count && a.Lines.Count == b.Lines.Count;
-                for (int i = 0; same && i < a.Lines.Count; i++) same = a.Lines[i].Text == b.Lines[i].Text;
+                for (int i = 0; same && i < a.Lines.Count; i++) same = Readable(a.Lines[i].Text) == Readable(b.Lines[i].Text);
                 if (!same) throw new PdfException(Broken);
             }
+        }
+
+        /// <summary>The text with all glyphs of unknown meaning alike.</summary>
+        private static string Readable(string s)
+        {
+            char[] c = s.ToCharArray();
+            for (int i = 0; i < c.Length; i++)
+                if (PdfFont.IsPlaceholder(c[i])) c[i] = '\uE000';
+            return new string(c);
         }
 
         private static void Replace(string temp, string path)

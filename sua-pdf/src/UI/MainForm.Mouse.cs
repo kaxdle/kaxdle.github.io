@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 using SuaPdf.Core;
+using SuaPdf.Render;
 using Matrix = SuaPdf.Core.Matrix;
 
 namespace SuaPdf.UI
@@ -365,7 +366,7 @@ namespace SuaPdf.UI
             }
             int page = pressed.Page, color = Around(page, r);
             if ((ModifierKeys & Keys.Alt) == 0) area = ToPage(page, r = Whole(page, r, color));
-            Writing over = InsteadOf(page, r, color);
+            Writing over = InsteadOf(page, r, area, color);
             session.Do(m, "Che vùng", delegate(PageEditor e) { e.AddCover(area, color); });
             canvas.Reload();
             Use(Tool.Select);
@@ -422,31 +423,55 @@ namespace SuaPdf.UI
             return blank;
         }
 
-        /// <summary>Text to write in place of what an area shows, as large and as dark as the old one; null when the area is blank.</summary>
-        private Writing InsteadOf(int page, Rectangle r, int paper)
+        /// <summary>Text to write in place of what an area shows, with the same look; null when the area is blank.</summary>
+        private Writing InsteadOf(int page, Rectangle r, Quad area, int paper)
         {
-            int left = int.MaxValue, right = 0, top = int.MaxValue, bottom = 0;
-            Pick(page, r, delegate(int x, int y, int c)
+            // Words of the document say themselves how they are written. The first line in the area counts.
+            TextLine like = null;
+            double from = 0, highest = double.MaxValue;
+            Matrix client = canvas.ToClient(page), inv;
+            foreach (TextLine l in session.Model(page).Lines)
             {
-                if (Math.Abs(Light(c) - Light(paper)) < 60) return;
-                left = Math.Min(left, x);
-                right = Math.Max(right, x);
-                top = Math.Min(top, y);
-                bottom = Math.Max(bottom, y);
-            });
-            if (right <= left || bottom - top < 4) return null;
-            double size = Math.Round((bottom - top + 1) / canvas.PixelsPerPoint(page) / 0.93 * 2) / 2;
-            if (size > 60) size = 14;
-            Matrix inv;
-            if (!canvas.ToClient(page).TryInvert(out inv)) return null;
+                if (l.Hidden || l.Covered || l.Invisible || l.Vertical) continue;
+                int first = l.Clusters.FindIndex(delegate(Cluster c) { return !c.IsGap && c.Text.Trim().Length > 0 && area.Contains(l.At((c.S0 + c.S1) / 2, (l.Ascent + l.Descent) / 2)); });
+                if (first < 0) continue;
+                double y = client.Apply(l.At(l.Clusters[first].S0, 0)).Y;
+                if (y >= highest) continue;
+                highest = y;
+                like = l;
+                from = l.Clusters[first].S0;
+            }
+            if (like != null)
+            {
+                FontFace similar = session.Fonts.FindSimilar(like.Font, "aệ");
+                return new Writing
+                {
+                    Angle = like.Angle,
+                    Size = Math.Round(like.Size * 4) / 4,
+                    Color = like.Color.Argb & 0xFFFFFF,
+                    Family = similar == null ? "" : similar.Family,
+                    Bold = like.Font.Bold,
+                    Italic = like.Font.Italic,
+                    At = like.At(from, 0)
+                };
+            }
+
+            // On a scan only the picture can tell.
+            double left, foot, size;
+            int color = Written(page, r, paper), contrast = Light(color) - Light(paper);
+            if (Math.Abs(contrast) < 60 || !client.TryInvert(out inv)) return null;
+            float[,] ink = new float[r.Height, r.Width];
+            Pick(page, r, delegate(int x, int y, int c) { ink[y - r.Top, x - r.Left] = Math.Max(0, Math.Min(1, (Light(c) - Light(paper)) / (float)contrast)); }, int.MaxValue);
+            size = InkLine.Measure(ink, out left, out foot) / canvas.PixelsPerPoint(page);
+            if (size <= 0) return null;
             FontFace face = session.Fonts.Find("Times New Roman", false, false) ?? session.Fonts.FindGeneric(false, true, false, false, "aệ");
             return new Writing
             {
                 Angle = session.Model(page).Page.Rotate,
-                Size = Math.Max(4, size),
-                Color = Written(page, r, paper),
+                Size = Math.Max(4, Math.Round(size * 2) / 2),
+                Color = color,
                 Family = face == null ? "" : face.Family,
-                At = inv.Apply(left, bottom + 1 - 0.21 * size * canvas.PixelsPerPoint(page))
+                At = inv.Apply(r.Left + left, r.Top + foot)
             };
         }
 
@@ -499,15 +524,15 @@ namespace SuaPdf.UI
             return best == null ? otherwise : (int)(best[1] / best[0]) << 16 | (int)(best[2] / best[0]) << 8 | (int)(best[3] / best[0]);
         }
 
-        /// <summary>Visits up to some thousand pixels of the drawn page inside a client rectangle.</summary>
-        private void Pick(int page, Rectangle client, Action<int, int, int> see)
+        /// <summary>Visits the pixels of the drawn page inside a client rectangle, or a grid of them when there are many.</summary>
+        private void Pick(int page, Rectangle client, Action<int, int, int> see, int most = 20000)
         {
             Size full;
             Rectangle part, at = canvas.ClientRect(page);
             Bitmap b = canvas.Picture(page, out full, out part);
             if (b == null) return;
             double kx = full.Width / (double)at.Width, ky = full.Height / (double)at.Height;
-            int step = Math.Max(1, (int)Math.Sqrt((double)client.Width * client.Height / 20000));
+            int step = Math.Max(1, (int)Math.Sqrt((double)client.Width * client.Height / most));
             for (int y = client.Top; y < client.Bottom; y += step)
                 for (int x = client.Left; x < client.Right; x += step)
                 {

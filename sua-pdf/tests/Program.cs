@@ -93,6 +93,10 @@ namespace SuaPdf.Tests
                         return Apply(args);
                     case "shapes":
                         return ShapeChecks.Run(args[1], args.Length > 2 ? int.Parse(args[2]) : 2);
+                    case "session":
+                        return SessionChecks.Run(args[1], args.Length > 2 ? int.Parse(args[2]) : 2);
+                    case "ink":
+                        return InkChecks.Run(args[1], args.Length > 2 ? int.Parse(args[2]) : 2, new[] { 1.13, 1.6, 2.4 });
                     case "rewrite":
                         return Checks.Rewrite(args[1], args.Length > 2 ? int.Parse(args[2]) : 3, true);
                 }

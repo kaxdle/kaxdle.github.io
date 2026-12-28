@@ -89,7 +89,7 @@ namespace SuaPdf.Core
         public bool IsBroken(int cluster)
         {
             Cluster c = Clusters[cluster];
-            if (c.Text.Length == 1 && c.Text[0] >= '\uE000' && c.Text[0] <= '\uF8FF') return false;
+            if (c.Text.Length == 1 && PdfFont.IsPlaceholder(c.Text[0])) return false;
             for (int i = c.First; i < c.First + c.Count; i++)
             {
                 GState s = Glyphs[i].Op.State;

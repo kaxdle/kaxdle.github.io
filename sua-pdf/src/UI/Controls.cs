@@ -727,12 +727,14 @@ namespace SuaPdf.UI
         private readonly FlatButton close, first, second;
         private Action onFirst, onSecond;
         private Mood mood;
-        private string message = "";
 
         public Notice()
         {
             // At the bottom, so that the page does not move under the mouse when something is said.
             Dock = DockStyle.Bottom;
+            // The window asks for the height while it hands out the places. Changing the height afterwards would
+            // leave the notice below the edge of the window, because Windows Forms does not start over for that.
+            AutoSize = true;
             Visible = false;
             close = new FlatButton(Icon.Cross, "", delegate { Clear(); }) { Quiet = true };
             first = new FlatButton(Icon.None, "", delegate { Run(onFirst); });
@@ -759,7 +761,7 @@ namespace SuaPdf.UI
         {
             timer.Stop();
             this.mood = mood;
-            message = text;
+            Text = text;
             onFirst = action;
             onSecond = action2;
             first.Visible = action != null;
@@ -768,7 +770,8 @@ namespace SuaPdf.UI
             second.Text = button2 ?? "";
             BackColor = mood == Mood.Info ? Theme.AccentSoft : mood == Mood.Warn ? Theme.WarnSoft : Theme.BadSoft;
             foreach (Control c in Controls) c.BackColor = BackColor;
-            Visible = true;
+            if (Visible) Parent.PerformLayout(this, "Text");
+            else Visible = true;
             Arrange();
             Invalidate();
             if (mood == Mood.Bad || action != null) return;
@@ -780,7 +783,6 @@ namespace SuaPdf.UI
 
         private void Arrange()
         {
-            if (Width < 50) return;
             int h = Theme.Px(26), x = Width - Theme.Px(6) - h;
             close.SetBounds(x, Theme.Px(5), h, h);
             foreach (FlatButton b in new[] { first, second })
@@ -789,8 +791,14 @@ namespace SuaPdf.UI
                 x -= b.Fit + Theme.Px(6);
                 b.SetBounds(x, Theme.Px(5), b.Fit, h);
             }
-            int need = Theme.MeasureHeight(message, Font, Math.Max(60, x - Theme.Px(48))) + Theme.Px(14), height = Math.Max(Theme.Px(36), need);
-            if (Height != height) Height = height;
+        }
+
+        public override Size GetPreferredSize(Size room)
+        {
+            int text = room.Width - Theme.Px(6 + 26 + 48);
+            if (onFirst != null) text -= first.Fit + Theme.Px(6);
+            if (onSecond != null) text -= second.Fit + Theme.Px(6);
+            return new Size(room.Width, Math.Max(Theme.Px(36), Theme.MeasureHeight(Text, Font, Math.Max(60, text)) + Theme.Px(14)));
         }
 
         protected override void OnSizeChanged(EventArgs e)
@@ -802,9 +810,9 @@ namespace SuaPdf.UI
         protected override void OnPaint(PaintEventArgs e)
         {
             Color ink = mood == Mood.Info ? Theme.Accent : mood == Mood.Warn ? Theme.Warn : Theme.Bad;
-            int s = Theme.Px(20), left = Theme.Px(42), high = Theme.MeasureHeight(message, Font, Math.Max(60, TextRight - left - Theme.Px(6)));
+            int s = Theme.Px(20), left = Theme.Px(42), high = Theme.MeasureHeight(Text, Font, Math.Max(60, TextRight - left - Theme.Px(6)));
             Icons.Draw(e.Graphics, mood == Mood.Info ? Icon.Info : Icon.Warning, new Rectangle(Theme.Px(13), Theme.Px(8), s, s), ink);
-            Theme.Write(e.Graphics, message, Font, new Rectangle(left, (Height - high) / 2, TextRight - left - Theme.Px(6), high), Theme.Text, TextFormatFlags.WordBreak);
+            Theme.Write(e.Graphics, Text, Font, new Rectangle(left, (Height - high) / 2, TextRight - left - Theme.Px(6), high), Theme.Text, TextFormatFlags.WordBreak);
             using (Pen p = new Pen(Color.FromArgb(40, 0, 0, 0))) e.Graphics.DrawLine(p, 0, 0, Width, 0);
         }
 

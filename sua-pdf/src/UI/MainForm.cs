@@ -283,9 +283,11 @@ namespace SuaPdf.UI
             {
                 Cursor = Cursors.Default;
                 if (!Expected(e)) throw;
-                string why = e is UnauthorizedAccessException
-                    ? "Windows không cho ghi vào chỗ này. File có thể đang đặt chế độ chỉ đọc, hoặc thư mục được bảo vệ."
-                    : e is PdfException ? e.Message : "File có thể đang mở trong chương trình khác.\n" + Explain(e);
+                string why = e is PdfException ? e.Message
+                    // When Defender protects the folder, Windows says that the new file cannot be found.
+                    : e is UnauthorizedAccessException || e is FileNotFoundException ? "Windows không cho ghi vào thư mục này. File hoặc thư mục có thể chỉ cho đọc, hoặc mục “Controlled folder access” của Windows Security đang bật và chưa cho phép SuaPDF."
+                    : e is DirectoryNotFoundException ? "Không còn thấy thư mục này. Ổ đĩa hoặc USB có thể đã bị rút ra."
+                    : "File có thể đang mở trong chương trình khác.\n" + Explain(e);
                 return Ask.Choose(this, "Chưa lưu được", why, "Lưu chỗ khác…", "Huỷ") == 0 && SaveAs();
             }
             finally

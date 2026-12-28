@@ -34,6 +34,7 @@ public static class Ui
     [DllImport("user32.dll")] static extern bool EnumWindows(Visit v, IntPtr x);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint process);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
 
@@ -86,7 +87,26 @@ public static class Ui
     public static void Button(string text)
     {
         Rectangle r = Find(text);
+        Reach(text, r.X + r.Width / 2, r.Y + r.Height / 2);
         Click(r.X + r.Width / 2, r.Y + r.Height / 2);
+    }
+
+    /// <summary>Makes sure that a message that begins like this is there and can really be seen.</summary>
+    public static string See(string start)
+    {
+        foreach (KeyValuePair<string, Rectangle> p in Parts())
+            if (p.Key.StartsWith(start))
+            {
+                Reach(p.Key, p.Value.X + 20, p.Value.Y + p.Value.Height / 2);
+                return "  says: " + p.Key;
+            }
+        throw new Exception("The program does not say '" + start + "'. There are: " + string.Join(" | ", List()));
+    }
+
+    static void Reach(string text, int x, int y)
+    {
+        string there = TextOf(WindowFromPoint(At(x, y)));
+        if (there != text) throw new Exception("'" + text + "' is not where it can be seen: at " + x + "," + y + " there is '" + there + "'");
     }
 
     /// <summary>Clicks this far from the upper left corner of the part with this name.</summary>
@@ -227,9 +247,9 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 $CTRL = 0x11; $SHIFT = 0x10; $ALT = 0x12; $ENTER = 0x0D; $ESC = 0x1B; $END = 0x23; $DOWN = 0x28; $TAB = 0x09
 $n = 0; $p = $null; $file = ''; $failed = 0; $pageWidth = 595.3; $pageHeight = 841.9
 
-function Start-App([string]$sample, [string]$as, [double]$width = 420, [double]$height = 595, [string]$program = $Exe) {
+function Start-App([string]$sample, [string]$as, [double]$width = 420, [double]$height = 595, [string]$program = $Exe, [string]$folder = $Out) {
     $script:file = ''; $script:pageWidth = $width; $script:pageHeight = $height
-    if ($sample) { $script:file = Join-Path (Resolve-Path $Out).Path $as; Copy-Item (Join-Path $Samples $sample) $script:file -Force }
+    if ($sample) { $script:file = Join-Path (Resolve-Path $folder).Path $as; Copy-Item (Join-Path $Samples $sample) $script:file -Force }
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $script:p = if ($file) { Start-Process $program -ArgumentList "`"$file`"" -PassThru } else { Start-Process $program -PassThru }
     for ($i = 0; $i -lt 150 -and $p.MainWindowHandle -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 100; $p.Refresh() }
@@ -265,6 +285,7 @@ function Save-App {
     [Ui]::Press($CTRL, 0x53)
     [Ui]::Button('Ghi đè')
     Start-Sleep -Milliseconds 700
+    [Ui]::See('Đã lưu ')
 }
 function Stop-App {
     if ($p.HasExited) { throw "The program ended by itself with code $($p.ExitCode)" }
@@ -333,6 +354,7 @@ Try-Part 'contract' {
     [Ui]::Button('Ghi đè')
     Start-Sleep -Milliseconds 700
     Shot 'saved'
+    [Ui]::See('Đã lưu ')
     Stop-App
     Expect 'Nguyễn Văn An và bà Trần Thị Bưởi, số 5 ngõ Hoàng Quốc Việt', '12.345.600', '-6.500.000', 'Hà Nội (mới)'
 }
@@ -372,6 +394,7 @@ Try-Part 'copy format' {
     Click-Page 150 520
     [Ui]::Button('Chép định dạng')
     Shot 'brush'
+    [Ui]::See('Bấm vào từng dòng')
     Click-Page 178 498
     Shot 'format-copied'
     [Ui]::Press($ESC)
@@ -387,6 +410,7 @@ Try-Part 'add, cover, erase' {
     Shot 'added'
     [Ui]::Press($CTRL, $ENTER)
     [Ui]::Click(454, 23)
+    [Ui]::See('Kéo một vùng')
     Drag-Page 478 442 536 425
     Shot 'covered'
     [Ui]::Button('Viết chữ')
@@ -412,6 +436,7 @@ Try-Part 'every page' {
     Shot 'offer'
     [Ui]::Button('Sửa ở mọi trang')
     Start-Sleep -Milliseconds 900
+    [Ui]::See('Đã sửa thêm 2 chỗ trên 2 trang')
     [Ui]::Click(775, 23)
     [Ui]::Type('3')
     [Ui]::Press($ENTER)
@@ -432,6 +457,23 @@ Try-Part 'password' {
     [Ui]::Press($ENTER)
     Start-Sleep -Milliseconds 700
     Shot 'opened'
+    Stop-App
+}
+Try-Part 'open' {
+    Start-App '' 'open'
+    $script:file = Join-Path (Resolve-Path $Out).Path 'mo-file.pdf'
+    Copy-Item (Join-Path $Samples 'mahoa-aes256.pdf') $file -Force
+    [Ui]::Press($CTRL, 0x4F)
+    Start-Sleep -Milliseconds 2500
+    Shot 'open-dialog'
+    [Ui]::Type($file)
+    [Ui]::Press($ENTER)
+    Start-Sleep -Milliseconds 700
+    Shot 'open-password'
+    [Ui]::Type('mo')
+    [Ui]::Press($ENTER)
+    Start-Sleep -Milliseconds 700
+    Shot 'open-done'
     Stop-App
 }
 Try-Part 'font and save as' {
@@ -457,6 +499,29 @@ Try-Part 'font and save as' {
     Stop-App
     Expect 'Địa chỉ: Số 12' $new
 }
+# Defender can keep programs that it does not know from changing documents. It is off unless someone switches it on.
+Try-Part 'protected folder' {
+    $docs = [Environment]::GetFolderPath('MyDocuments')
+    New-Item -ItemType Directory -Force $docs | Out-Null
+    Start-App 'hop-dong.pdf' 'bao-ve.pdf' 595.3 841.9 $Exe $docs
+    $before = (Get-FileHash $file).Hash
+    Set-MpPreference -EnableControlledFolderAccess Enabled
+    Start-Sleep -Milliseconds 4000
+    "  protection of $docs is $((Get-MpPreference).EnableControlledFolderAccess) (1 means on)"
+    Click-Page 150 541
+    Retype 'Sửa trong thư mục được bảo vệ'
+    [Ui]::Press($ENTER)
+    [Ui]::Press($CTRL, 0x53)
+    [Ui]::Button('Ghi đè')
+    Start-Sleep -Milliseconds 1500
+    Shot 'protected'
+    "  the file is $(if ((Get-FileHash $file).Hash -eq $before) { 'as before' } else { 'changed' })"
+    Get-ChildItem $docs | ForEach-Object { "  in the folder: $($_.Name) $($_.Length)" }
+    Get-WinEvent -LogName 'Microsoft-Windows-Windows Defender/Operational' -MaxEvents 30 -ErrorAction SilentlyContinue | Where-Object { 1123, 1124, 1127 -contains $_.Id } | Select-Object -First 2 | ForEach-Object { "  event $($_.Id): $($_.Message)" }
+    [Ui]::Press($ESC)
+    Stop-App
+}
+Set-MpPreference -EnableControlledFolderAccess Disabled -ErrorAction SilentlyContinue
 Write-Shots
 "$failed problems"
 exit [Math]::Min($failed, 1)

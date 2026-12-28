@@ -74,7 +74,7 @@ namespace SuaPdf.Tests
         private static bool Unknown(string s)
         {
             foreach (char c in s)
-                if (c >= 0xE000 && c < 0xF900) return true;
+                if (PdfFont.IsPlaceholder(c)) return true;
             return false;
         }
 
@@ -256,13 +256,16 @@ namespace SuaPdf.Tests
             return sb.ToString();
         }
 
-        private static string Lines(PdfDocument d, PdfPage p)
+        private static string Lines(PdfDocument d, PdfPage p) { return Lines(PageParser.Parse(d, p)); }
+
+        /// <summary>Places and words of all lines, in a form that can be compared with that of another copy of the file.</summary>
+        public static string Lines(PageModel m)
         {
             StringBuilder sb = new StringBuilder();
-            foreach (TextLine l in PageParser.Parse(d, p).Lines)
+            foreach (TextLine l in m.Lines)
             {
                 sb.Append(l.Origin).Append(' ');
-                foreach (char c in l.Text) sb.Append(c >= 0xE000 && c < 0xF900 ? '?' : c);
+                foreach (char c in l.Text) sb.Append(PdfFont.IsPlaceholder(c) ? '?' : c);
                 sb.Append('\n');
             }
             return sb.ToString();

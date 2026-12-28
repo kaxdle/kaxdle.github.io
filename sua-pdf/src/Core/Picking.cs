@@ -194,17 +194,20 @@ namespace SuaPdf.Core
             int pos = 0, best = 0;
             foreach (Cluster c in l.Clusters)
             {
-                if (Math.Abs(c.S0 - s) < nearest)
-                {
-                    nearest = Math.Abs(c.S0 - s);
-                    best = pos;
-                }
+                if (Nearer(l, c.S0, s, ref nearest)) best = pos;
                 pos += c.Text.Length;
-                if (Math.Abs(c.S1 - s) >= nearest) continue;
-                nearest = Math.Abs(c.S1 - s);
-                best = pos;
+                if (Nearer(l, c.S1, s, ref nearest)) best = pos;
             }
             return best;
+        }
+
+        /// <summary>Where several letters begin or end at one place, those on the side of the click count.</summary>
+        private static bool Nearer(TextLine l, double edge, double s, ref double nearest)
+        {
+            double d = Math.Abs(edge - s), same = 0.01 * l.Size;
+            if (s > edge ? d > nearest + same : d >= nearest) return false;
+            nearest = Math.Min(d, nearest);
+            return true;
         }
 
         private static bool CoveredAt(TextLine l, PointD p)

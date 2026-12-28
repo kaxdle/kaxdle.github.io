@@ -27,6 +27,12 @@ namespace SuaPdf.Core
     {
         private const int FirstPlaceholder = 0xE000, LastPlaceholder = 0xF8FF;
 
+        /// <summary>
+        /// Whether a character only stands for a glyph of unknown meaning. Which one depends on the order in which
+        /// the glyphs were met, so it says nothing outside of the document in memory.
+        /// </summary>
+        public static bool IsPlaceholder(char c) { return c >= FirstPlaceholder && c <= LastPlaceholder; }
+
         private readonly PdfDocument doc;
         public readonly PdfDict Dict;
         public readonly string Subtype;

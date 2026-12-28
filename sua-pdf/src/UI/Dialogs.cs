@@ -106,6 +106,7 @@ namespace SuaPdf.UI
             using (Ask a = new Ask(heading, text, false, answers))
             {
                 a.ShowDialog(owner);
+                Redraw(owner);
                 return a.answer;
             }
         }
@@ -119,8 +120,19 @@ namespace SuaPdf.UI
             {
                 a.Shown += delegate { a.input.Focus(); };
                 a.ShowDialog(owner);
+                Redraw(owner);
                 return a.answer == 0 ? a.input.Text : null;
             }
+        }
+
+        /// <summary>
+        /// When the window below was moved or resized while the dialog was open, for instance because the screen
+        /// changed, Windows leaves a stale picture of it where the dialog was.
+        /// </summary>
+        public static void Redraw(IWin32Window owner)
+        {
+            Control c = owner as Control;
+            if (c != null) c.Invalidate(true);
         }
     }
 
@@ -197,6 +209,7 @@ namespace SuaPdf.UI
             using (Wait w = new Wait(text, work))
             {
                 w.ShowDialog(owner);
+                Ask.Redraw(owner);
                 if (w.error != null) throw w.error;
                 return w.result;
             }
