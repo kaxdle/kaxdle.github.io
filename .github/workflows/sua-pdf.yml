@@ -59,7 +59,7 @@ jobs:
         if: success() || failure()
         run: |
           Set-MpPreference -DisableRealtimeMonitoring $false -DisableBehaviorMonitoring $false -DisableIOAVProtection $false -ErrorAction Continue
-          powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\ui.ps1 -Exe out\app\SuaPDF\SuaPDF.exe -Samples tests\samples -Out out\ui -Tests out\csc\Tests.exe
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\ui.ps1 -Exe out\app\SuaPDF\SuaPDF.exe -Samples tests\samples -Out out\ui -Tests out\csc\Tests.exe -Other out\csc\SuaPDF.exe
           exit $LASTEXITCODE
 
       - name: Defender scan

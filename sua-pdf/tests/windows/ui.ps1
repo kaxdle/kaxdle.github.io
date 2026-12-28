@@ -1,6 +1,6 @@
 ﻿# Drives the program with mouse and keyboard on a real Windows desktop and takes pictures of it.
-# usage: powershell -File ui.ps1 -Exe SuaPDF.exe -Samples tests\samples -Out DIR -Tests Tests.exe
-param([string]$Exe, [string]$Samples, [string]$Out, [string]$Tests)
+# usage: powershell -File ui.ps1 -Exe SuaPDF.exe -Samples tests\samples -Out DIR -Tests Tests.exe [-Other BUILT-BY-CSC.exe]
+param([string]$Exe, [string]$Samples, [string]$Out, [string]$Tests, [string]$Other)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type -ReferencedAssemblies System.Drawing, System.Windows.Forms -TypeDefinition @'
@@ -26,9 +26,6 @@ public static class Ui
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint flags);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
-    [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplaySettings(string device, int mode, byte[] d);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int ChangeDisplaySettings(byte[] d, int flags);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
     [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint n, INPUT[] i, int size);
 
@@ -86,34 +83,24 @@ public static class Ui
     }
 
     /// <summary>Presses the button with these words on it.</summary>
-    public static void Button(string text) { Button(text, -1, -1); }
-
-    /// <summary>Clicks at a place inside the part with this name.</summary>
-    public static void Button(string text, int x, int y)
+    public static void Button(string text)
     {
-        foreach (KeyValuePair<string, Rectangle> p in Parts())
-        {
-            if (p.Key != text) continue;
-            Click(p.Value.X + (x < 0 ? p.Value.Width / 2 : x), p.Value.Y + (y < 0 ? p.Value.Height / 2 : y));
-            return;
-        }
-        throw new Exception("There is no button '" + text + "' now. There are: " + string.Join(" | ", List()));
+        Rectangle r = Find(text);
+        Click(r.X + r.Width / 2, r.Y + r.Height / 2);
     }
 
-    /// <summary>The screens of test machines are small at first.</summary>
-    public static string Screen(int w, int h)
+    /// <summary>Clicks this far from the upper left corner of the part with this name.</summary>
+    public static void From(string text, int x, int y)
     {
-        SetProcessDPIAware();
-        // DEVMODEW: size at 68, fields at 72, width at 172, height at 176.
-        byte[] d = new byte[220];
-        BitConverter.GetBytes((ushort)220).CopyTo(d, 68);
-        EnumDisplaySettings(null, -1, d);
-        string was = BitConverter.ToInt32(d, 172) + "x" + BitConverter.ToInt32(d, 176);
-        BitConverter.GetBytes(0x180000).CopyTo(d, 72);
-        BitConverter.GetBytes(w).CopyTo(d, 172);
-        BitConverter.GetBytes(h).CopyTo(d, 176);
-        int r = ChangeDisplaySettings(d, 0);
-        return "screen was " + was + ", asked for " + w + "x" + h + ", result " + r;
+        Rectangle r = Find(text);
+        Click(r.X + x, r.Y + y);
+    }
+
+    static Rectangle Find(string text)
+    {
+        foreach (KeyValuePair<string, Rectangle> p in Parts())
+            if (p.Key == text) return p.Value;
+        throw new Exception("There is no button '" + text + "' now. There are: " + string.Join(" | ", List()));
     }
 
     public static string Arrange(IntPtr h, int w, int hh)
@@ -157,6 +144,15 @@ public static class Ui
         Mouse(2, 0);
         Thread.Sleep(40);
         Mouse(4, 0);
+        Thread.Sleep(500);
+    }
+
+    public static void RightClick(int x, int y)
+    {
+        Move(x, y);
+        Mouse(8, 0);
+        Thread.Sleep(40);
+        Mouse(16, 0);
         Thread.Sleep(500);
     }
 
@@ -227,28 +223,36 @@ public static class Ui
 }
 '@
 New-Item -ItemType Directory -Force $Out | Out-Null
-$CTRL = 0x11; $SHIFT = 0x10; $ALT = 0x12; $ENTER = 0x0D; $ESC = 0x1B; $END = 0x23; $RIGHT = 0x27; $TAB = 0x09
-$script:n = 0; $script:p = $null; $script:file = ''; $script:failed = 0
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$CTRL = 0x11; $SHIFT = 0x10; $ALT = 0x12; $ENTER = 0x0D; $ESC = 0x1B; $END = 0x23; $DOWN = 0x28; $TAB = 0x09
+$n = 0; $p = $null; $file = ''; $failed = 0; $pageWidth = 595.3; $pageHeight = 841.9
 
-function Start-App([string]$sample, [string]$as) {
-    $script:file = ''
+function Start-App([string]$sample, [string]$as, [double]$width = 420, [double]$height = 595, [string]$program = $Exe) {
+    $script:file = ''; $script:pageWidth = $width; $script:pageHeight = $height
     if ($sample) { $script:file = Join-Path (Resolve-Path $Out).Path $as; Copy-Item (Join-Path $Samples $sample) $script:file -Force }
     $clock = [Diagnostics.Stopwatch]::StartNew()
-    $script:p = if ($script:file) { Start-Process $Exe -ArgumentList "`"$($script:file)`"" -PassThru } else { Start-Process $Exe -PassThru }
+    $script:p = if ($file) { Start-Process $program -ArgumentList "`"$file`"" -PassThru } else { Start-Process $program -PassThru }
     for ($i = 0; $i -lt 150 -and $p.MainWindowHandle -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 100; $p.Refresh() }
     $ready = $clock.ElapsedMilliseconds
     Start-Sleep -Milliseconds 1200
-    $size = [Ui]::Arrange($p.MainWindowHandle, 1232, 783)
+    $size = [Ui]::Arrange($p.MainWindowHandle, 1008, 725)
     $p.Refresh()
     "{0}: window after {1} ms, client {2}, title '{3}', {4:N0} MB" -f $as, $ready, $size, $p.MainWindowTitle, ($p.WorkingSet64 / 1MB)
 }
+# Places on the page are given in points from its lower left corner, as in the file; the page fills the width.
+function At([double]$x, [double]$y) {
+    $k = 671 / $pageWidth
+    [int](14 + $x * $k), [int](60 + ($pageHeight - $y) * $k)
+}
+function Click-Page([double]$x, [double]$y) { $a = At $x $y; [Ui]::Click($a[0], $a[1]) }
+function Drag-Page([double]$x, [double]$y, [double]$tx, [double]$ty) { $a = At $x $y; $b = At $tx $ty; [Ui]::Drag($a[0], $a[1], $b[0], $b[1]) }
+function Retype([string]$text) { [Ui]::Press($CTRL, 0x41); [Ui]::Type($text) }
 function Shot([string]$name) {
     $script:n++
-    [Ui]::Shot((Join-Path (Resolve-Path $Out).Path ('{0:00}-{1}.png' -f $script:n, $name)))
+    [Ui]::Shot((Join-Path (Resolve-Path $Out).Path ('{0:00}-{1}.png' -f $n, $name)))
 }
 # The pictures as text, for whoever can only read the log.
 function Write-Shots {
-    Add-Type -AssemblyName System.Drawing
     '::group::Pictures'
     foreach ($f in Get-ChildItem $Out -Filter *.png) {
         $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes($f.FullName))
@@ -270,17 +274,21 @@ function Stop-App {
         [Ui]::Button('Không lưu')
         if (-not $p.WaitForExit(4000)) { Shot 'does-not-close'; $p.Kill(); throw 'The program does not close' }
     }
-    "ended with code $($p.ExitCode)"
+    "  ended with code $($p.ExitCode)"
 }
-# Looks for text in the saved file.
-function Expect([string]$text) {
-    $dump = & $Tests dump $script:file
-    if ($dump -match [regex]::Escape($text)) { "  found in the saved file: $text" }
-    else { $script:failed++; "  NOT FOUND in the saved file: $text"; $dump | Select-Object -First 60 }
+# Looks for text in the saved file; with a minus in front of it, it must not be there any more.
+function Expect([string[]]$texts, [string]$in = $file) {
+    $dump = & $Tests dump $in
+    foreach ($t in $texts) {
+        $gone = $t.StartsWith('-'); $t = $t.TrimStart('-')
+        $lines = @($dump | Where-Object { $_.Contains($t) })
+        if (($lines.Count -gt 0) -ne $gone) { "  ok, $(if ($gone) { 'gone' } else { "found $($lines.Count) times" }): $t"; $lines | ForEach-Object { "      $_" } }
+        else { $script:failed++; "  WRONG in the saved file: '$t' is $(if ($gone) { 'still there' } else { 'missing' })"; $dump | Select-Object -First 60 }
+    }
 }
 function Try-Part([string]$name, [scriptblock]$what) {
     "---- $name"
-    try { & $what }
+    try { . $what }
     catch {
         $script:failed++
         "FAILED: $_"
@@ -290,82 +298,165 @@ function Try-Part([string]$name, [scriptblock]$what) {
     }
 }
 
-[Console]::OutputEncoding = [Text.Encoding]::UTF8
-[Ui]::Screen(1600, 1000)
-
 Try-Part 'welcome' {
     Start-App '' 'welcome'
     Shot 'welcome'
-    [Ui]::List()
     Stop-App
+    if ($Other) {
+        Start-App '' 'built with csc' 420 595 $Other
+        Shot 'built-with-csc'
+        Stop-App
+    }
 }
 Try-Part 'contract' {
-    Start-App 'hop-dong.pdf' 'sua-chu.pdf'
-    Shot 'open'
-    [Ui]::Click(320, 512)
+    Start-App 'hop-dong.pdf' 'sua-chu.pdf' 595.3 841.9
+    Click-Page 150 541
     [Ui]::List()
     [Ui]::Press($END)
     [Ui]::Type(' và bà Trần Thị Bưởi, số 5 ngõ Hoàng Quốc Việt')
     Shot 'typed'
     [Ui]::Press($ENTER)
-    [Ui]::Click(780, 676)
-    [Ui]::Press($CTRL, 0x41)
-    [Ui]::Type('12.345.600')
+    Click-Page 510 433
+    Retype '12.345.600'
     [Ui]::Press($ENTER)
-    Shot 'amount'
+    # Typing goes on after a colour was chosen.
+    Click-Page 150 520
+    [Ui]::Press($END)
+    [Ui]::Button('Màu')
+    Shot 'colours'
+    [Ui]::From('Bảng màu', 65, 39)
+    [Ui]::Type(' (mới)')
+    Shot 'typed-after-colour'
+    [Ui]::Press($ENTER)
     [Ui]::Press($CTRL, 0x53)
     Shot 'overwrite-question'
     [Ui]::Button('Ghi đè')
     Start-Sleep -Milliseconds 700
     Shot 'saved'
     Stop-App
-    Expect 'và bà Trần Thị Bưởi, số 5 ngõ Hoàng Quốc Việt'
-    Expect '12.345.600'
+    Expect 'Nguyễn Văn An và bà Trần Thị Bưởi, số 5 ngõ Hoàng Quốc Việt', '12.345.600', '-6.500.000', 'Hà Nội (mới)'
 }
 Try-Part 'below overlay' {
     Start-App 'duoi-overlay.pdf' 'duoi-lop-phu.pdf'
-    [Ui]::Click(250, 380)
+    Click-Page 100 445
     Shot 'overlay-picked'
-    [Ui]::Click(250, 380)
-    [Ui]::Press($CTRL, 0x41)
-    [Ui]::Type('Đã sửa chữ dưới tấm ảnh')
+    Click-Page 100 445
+    Retype 'Đã sửa chữ dưới tấm ảnh'
     Shot 'below-overlay'
     [Ui]::Press($ENTER)
-    [Ui]::Click(220, 655)
+    Click-Page 97 316
     [Ui]::Button('Màu')
-    Shot 'colours'
-    [Ui]::Button('Bảng màu', 40, 60)
-    [Ui]::Button('Góc xoay', 30, 15)
-    [Ui]::Press($CTRL, 0x41)
-    [Ui]::Type('20')
+    [Ui]::From('Bảng màu', 117, 39)
+    [Ui]::From('Góc xoay', 30, 15)
+    Retype '20'
     [Ui]::Press($ENTER)
     Shot 'coloured-and-turned'
+    [Ui]::Press($CTRL, 0x48)
+    Shot 'see-through'
     Save-App
     Stop-App
-    Expect 'Đã sửa chữ dưới tấm ảnh'
+    Expect 'Đã sửa chữ dưới tấm ảnh', '-Chữ nằm dưới một tấm ảnh'
 }
 Try-Part 'diagonal' {
     Start-App 'chu-cheo.pdf' 'chu-cheo.pdf'
-    Shot 'diagonal-before'
-    [Ui]::Click(755, 340)
-    [Ui]::Press($CTRL, 0x41)
-    [Ui]::Type('Chữ chéo đã sửa')
+    Click-Page 348 464
+    Retype 'Chữ chéo đã sửa'
     Shot 'diagonal'
     [Ui]::Press($ENTER)
     Save-App
     Stop-App
-    Expect 'Chữ chéo đã sửa'
+    Expect 'Chữ chéo đã sửa', '-Góc 45 độ'
 }
 Try-Part 'copy format' {
-    Start-App 'hop-dong-hong.pdf' 'chep-dinh-dang.pdf'
-    [Ui]::Click(343, 543)
+    Start-App 'hop-dong-hong.pdf' 'chep-dinh-dang.pdf' 595.3 841.9
+    Click-Page 150 520
     [Ui]::Button('Chép định dạng')
-    [Ui]::Click(283, 578)
+    Shot 'brush'
+    Click-Page 178 498
     Shot 'format-copied'
     [Ui]::Press($ESC)
     Save-App
     Stop-App
+    Expect 'Dien thoai: 0999 888 777'
+}
+Try-Part 'add, cover, erase' {
+    Start-App 'hop-dong.pdf' 'them-che-xoa.pdf' 595.3 841.9
+    [Ui]::Click(421, 23)
+    Click-Page 90 805
+    [Ui]::Type('Dòng thêm mới ở đầu trang')
+    Shot 'added'
+    [Ui]::Press($CTRL, $ENTER)
+    [Ui]::Click(454, 23)
+    Drag-Page 478 442 536 425
+    Shot 'covered'
+    [Ui]::Button('Viết chữ')
+    [Ui]::Type('7.000.000')
+    Shot 'written-over'
+    [Ui]::Press($CTRL, $ENTER)
+    [Ui]::Click(489, 23)
+    Drag-Page 80 604 512 553
+    Shot 'erased'
+    # Moving something with the mouse.
+    Drag-Page 130 499 180 460
+    Shot 'moved'
+    Save-App
+    Stop-App
+    Expect 'Dòng thêm mới ở đầu trang', '7.000.000', '-Bên bán cam kết', 'Điện thoại: 0912 345 678'
+}
+Try-Part 'every page' {
+    Start-App 'watermark-chung.pdf' 'moi-trang.pdf'
+    Click-Page 115 224.5
+    Retype 'ĐÃ DUYỆT'
+    [Ui]::Press($ENTER)
+    Start-Sleep -Milliseconds 700
+    Shot 'offer'
+    [Ui]::Button('Sửa ở mọi trang')
+    Start-Sleep -Milliseconds 900
+    [Ui]::Click(775, 23)
+    [Ui]::Type('3')
+    [Ui]::Press($ENTER)
+    Start-Sleep -Milliseconds 500
+    Shot 'page-3'
+    Save-App
+    Stop-App
+    Expect 'ĐÃ DUYỆT', '-BẢN NHÁP'
+}
+Try-Part 'password' {
+    Start-App 'mahoa-aes256.pdf' 'mat-khau.pdf'
+    [Ui]::From('Mở', 20, -28)
+    [Ui]::Type('sai')
+    [Ui]::Press($ENTER)
+    [Ui]::From('Mở', 20, -28)
+    [Ui]::Type('mo')
+    Shot 'password'
+    [Ui]::Press($ENTER)
+    Start-Sleep -Milliseconds 700
+    Shot 'opened'
+    Stop-App
+}
+Try-Part 'font and save as' {
+    Start-App 'hop-dong.pdf' 'font.pdf' 595.3 841.9
+    Click-Page 150 520
+    [Ui]::Click(830, 98)
+    Shot 'fonts'
+    [Ui]::Type('Arial')
+    [Ui]::Press($ENTER)
+    Start-Sleep -Milliseconds 300
+    Shot 'font-chosen'
+    $a = At 150 499; [Ui]::RightClick($a[0], $a[1])
+    Shot 'menu'
+    [Ui]::Press($ESC)
+    $new = Join-Path (Resolve-Path $Out).Path 'ban-moi.pdf'
+    [Ui]::Press($CTRL, $SHIFT, 0x53)
+    Start-Sleep -Milliseconds 2500
+    Shot 'save-as'
+    Retype $new
+    [Ui]::Press($ENTER)
+    Start-Sleep -Milliseconds 1200
+    Shot 'saved-as'
+    Stop-App
+    Expect 'Địa chỉ: Số 12' $new
 }
 Write-Shots
-"$script:failed problems"
-exit [Math]::Min($script:failed, 1)
+"$failed problems"
+exit [Math]::Min($failed, 1)
