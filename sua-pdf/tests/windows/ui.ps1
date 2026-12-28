@@ -95,26 +95,34 @@ public static class Ui
     /// <summary>Makes sure that a message that begins like this is there and can really be seen.</summary>
     public static string See(string start)
     {
-        foreach (KeyValuePair<string, Rectangle> p in Parts())
-            if (p.Key.StartsWith(start))
-            {
-                Reach(p.Key, p.Value.X + 20, p.Value.Y + p.Value.Height / 2);
-                return "  says: " + p.Key;
-            }
-        throw new Exception("The program does not say '" + start + "'. There are: " + string.Join(" | ", List()));
+        long ms;
+        KeyValuePair<string, Rectangle> p = Wait(start, false, 3, out ms);
+        Reach(p.Key, p.Value.X + 20, p.Value.Y + p.Value.Height / 2);
+        return "  says: " + p.Key + (ms == 0 ? "" : " (" + ms + " ms late)");
     }
 
     /// <summary>The same for something that may take a while; tells how long it took.</summary>
     public static string Await(string start, int seconds)
     {
+        long ms;
+        KeyValuePair<string, Rectangle> p = Wait(start, false, seconds, out ms);
+        return "  after " + ms + " ms: " + p.Key;
+    }
+
+    /// <summary>What came later than half a second after the click, as someone at the screen would notice.</summary>
+    public static readonly List<string> Late = new List<string>();
+
+    /// <summary>Finds a part of the window by its text. Gives the program some time, for a machine as busy as this one.</summary>
+    static KeyValuePair<string, Rectangle> Wait(string text, bool whole, int seconds, out long ms)
+    {
         System.Diagnostics.Stopwatch w = System.Diagnostics.Stopwatch.StartNew();
-        while (w.ElapsedMilliseconds < seconds * 1000)
+        for (ms = 0; ; ms = w.ElapsedMilliseconds)
         {
             foreach (KeyValuePair<string, Rectangle> p in Parts())
-                if (p.Key.StartsWith(start)) return "  after " + w.ElapsedMilliseconds + " ms: " + p.Key;
+                if (whole ? p.Key == text : p.Key.StartsWith(text)) return p;
+            if (ms > seconds * 1000) throw new Exception("There is no '" + text + "' within " + seconds + " s. There are: " + string.Join(" | ", List()));
             Thread.Sleep(10);
         }
-        throw new Exception("The program does not say '" + start + "' within " + seconds + " s. There are: " + string.Join(" | ", List()));
     }
 
     /// <summary>Fails unless the font list shows a name that begins like this.</summary>
@@ -149,9 +157,10 @@ public static class Ui
 
     static Rectangle Find(string text)
     {
-        foreach (KeyValuePair<string, Rectangle> p in Parts())
-            if (p.Key == text) return p.Value;
-        throw new Exception("There is no button '" + text + "' now. There are: " + string.Join(" | ", List()));
+        long ms;
+        Rectangle r = Wait(text, true, 3, out ms).Value;
+        if (ms > 0) Late.Add("'" + text + "' " + ms + " ms");
+        return r;
     }
 
     public static string Arrange(IntPtr h, int w, int hh)
@@ -386,6 +395,7 @@ function Stop-App {
         [Ui]::Button('Không lưu')
         if (-not $p.WaitForExit(4000)) { Shot 'does-not-close'; $p.Kill(); throw 'The program does not close' }
     }
+    if ([Ui]::Late.Count) { "  came late: $([Ui]::Late -join ', ')"; [Ui]::Late.Clear() }
     "  ended with code $($p.ExitCode)"
 }
 # Looks for text in the saved file; with a minus in front of it, it must not be there any more.
