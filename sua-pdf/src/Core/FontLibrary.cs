@@ -230,7 +230,7 @@ namespace SuaPdf.Core
                 Family = f.Family,
                 FullName = f.FullName,
                 PostScriptName = f.PostScriptName,
-                Bold = f.IsBold || f.Weight >= 600,
+                Bold = f.IsBold,
                 Italic = f.IsItalic,
                 Weight = f.Weight,
                 Fixed = f.IsFixedPitch,

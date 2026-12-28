@@ -39,6 +39,12 @@ namespace SuaPdf.Core
         public string FullName { get; private set; }
         public string PostScriptName { get; private set; }
 
+        /// <summary>
+        /// The names are those the font was made with. Programs that cut a font down often drop them, or put their own name
+        /// with a tag there, and then the rest of what the font says about itself is not to be trusted either.
+        /// </summary>
+        public bool HasOwnName { get; private set; }
+
         /// <summary>TrueType outlines ("glyf"); false for CFF based OpenType.</summary>
         public bool HasGlyf { get { return tables.ContainsKey("glyf") && tables.ContainsKey("loca"); } }
 
@@ -127,6 +133,7 @@ namespace SuaPdf.Core
                 IsFixedPitch = I32(h.Off + 12) != 0;
             }
             ReadNames();
+            JudgeWeight();
             return NumGlyphs > 0 || tables.ContainsKey("CFF ") || tables.ContainsKey("cmap");
         }
 
@@ -153,6 +160,31 @@ namespace SuaPdf.Core
             SubFamily = Pick(best, 17, 2);
             FullName = Pick(best, 4, 4);
             PostScriptName = Pick(best, 6, 6);
+        }
+
+        /// <summary>A few regular fonts are marked bold by mistake, so what the names say comes first.</summary>
+        private void JudgeWeight()
+        {
+            bool marked = IsBold || Weight >= 600;
+            string name = Family + " " + SubFamily + " " + FullName + " " + PostScriptName;
+            HasOwnName = IsRealName(PostScriptName) || (string.IsNullOrEmpty(PostScriptName) && IsRealName(FullName ?? Family));
+            IsBold = PdfFont.SaysBold(name) || (marked && (!HasOwnName || Array.IndexOf(PlainStyles, SubFamily) < 0));
+        }
+
+        private static readonly string[] PlainStyles = { "Regular", "Normal", "Roman", "Book", "Light", "Medium", "Italic", "Oblique" };
+
+        /// <summary>False for names that mark a subset, and for made-up ones like "font0000000012345678" or ".".</summary>
+        private static bool IsRealName(string name)
+        {
+            if (string.IsNullOrEmpty(name) || PdfFont.PlainName(name) != name) return false;
+            int letters = 0, digits = 0;
+            foreach (char c in name)
+            {
+                if (char.IsLetter(c)) letters++;
+                digits = char.IsDigit(c) ? digits + 1 : 0;
+                if (digits > 4) return false;
+            }
+            return letters > 2 && !name.StartsWith("untitled", StringComparison.OrdinalIgnoreCase) && !name.StartsWith("unnamed", StringComparison.OrdinalIgnoreCase);
         }
 
         private static string Pick(Dictionary<int, string> m, int a, int b)

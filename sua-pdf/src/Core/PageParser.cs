@@ -1018,6 +1018,7 @@ namespace SuaPdf.Core
                         t.ActualTextStart = m.Start;
                         t.ActualTextEnd = m.End;
                     }
+                t.State.Font.SeeUsed(t.ToPage, t.State.Th);
                 RectD b = RectD.Empty;
                 for (int i = 0; i < t.Glyphs.Length; i++) b.Add(t.GlyphBox(i).Bounds);
                 t.Bounds = b;

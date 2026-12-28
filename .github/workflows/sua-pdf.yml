@@ -25,6 +25,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Another version of the SDK brings another compiler, and then the program is no longer the same file as elsewhere.
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: sua-pdf/global.json
+
       - name: Get pdfium.dll
         run: |
           $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
@@ -52,6 +57,7 @@ jobs:
           Expand-Archive out\SuaPDF.zip out\app
           Get-ChildItem out\csc, out\app\SuaPDF -File | Get-FileHash | Format-Table Hash, Path -AutoSize | Out-String -Width 200
           dotnet --version
+          dotnet --list-sdks
           # The program that is tried out below, for whoever can read this log but not fetch the artifact.
           $data = [IO.File]::ReadAllBytes("$pwd\out\app\SuaPDF\SuaPDF.exe")
           $packed = New-Object IO.MemoryStream

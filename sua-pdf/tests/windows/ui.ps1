@@ -329,7 +329,12 @@ function At([double]$x, [double]$y) {
     $k = 671 / $pageWidth
     [int](14 + $x * $k), [int](60 + ($pageHeight - $y) * $k)
 }
-function Click-Page([double]$x, [double]$y) { $a = At $x $y; [Ui]::Click($a[0], $a[1]) }
+function Click-Page([double]$x, [double]$y) {
+    $a = At $x $y
+    # Below the window there is the taskbar of Windows with its search box.
+    if ($a[0] -lt 14 -or $a[0] -gt 685 -or $a[1] -lt 50 -or $a[1] -gt 690) { throw "The point $x, $y of the page is not in sight" }
+    [Ui]::Click($a[0], $a[1])
+}
 function Drag-Page([double]$x, [double]$y, [double]$tx, [double]$ty) { $a = At $x $y; $b = At $tx $ty; [Ui]::Drag($a[0], $a[1], $b[0], $b[1]) }
 # Clicks the line with this text in it, some points after its start, wherever it is on the page.
 function Click-Line([string]$text, [double]$after = 25) {

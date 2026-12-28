@@ -399,6 +399,8 @@ namespace SuaPdf.Core
             letter = letters.Count < 4 ? 0 : Median(letters);
             if (Math.Abs(letter) < 0.005 * line.Em || letter > 0.6 * line.Em || letter < -0.2 * line.Em) letter = 0;
             word = words.Count == 0 ? double.NaN : Median(words);
+            // One or two gaps as wide as this stand behind a number or a bullet, not between words.
+            if (word > 0.6 * line.Em && words.Count < 3) word = double.NaN;
         }
 
         private bool IsVisible(int cluster) { return line.Clusters[cluster].Text != " "; }
@@ -408,7 +410,7 @@ namespace SuaPdf.Core
         private static double Median(List<double> v)
         {
             v.Sort();
-            return v[v.Count / 2];
+            return v[(v.Count - 1) / 2];
         }
 
         /// <summary>Page units per text space unit along the writing direction, signed.</summary>
@@ -528,7 +530,10 @@ namespace SuaPdf.Core
 
             if (keep == Edge.Both && gaps > 0)
             {
-                double gap = Gaps() / gaps, share = extra / gaps, least = Math.Min(gap, 0.14 * line.Em), most = Math.Max(line.Em, 1.5 * gap);
+                double[] between = Gaps(gaps);
+                double gap = 0, share = extra / gaps;
+                foreach (double g in between) gap += g / gaps;
+                double least = Math.Min(gap, 0.14 * line.Em), most = Math.Max(line.Em, 1.5 * gap);
                 if (gap + share < least)
                 {
                     share = least - gap;
@@ -538,7 +543,8 @@ namespace SuaPdf.Core
                     else Squeeze = fit;
                 }
                 else if (gap + share > most) share = 0;
-                if (share != 0) Transform(p => p.S + share * p.Word);
+                double[] shares = Shares(between, share, 0.95 * line.Em);
+                if (share != 0) Transform(p => p.S + shares[p.Word]);
                 Transform(p => a + (p.S - s0) * Squeeze);
                 return;
             }
@@ -567,22 +573,46 @@ namespace SuaPdf.Core
             }
         }
 
-        /// <summary>Total distance between the words as laid out.</summary>
-        private double Gaps()
+        /// <summary>Distance in front of every word but the first, as laid out.</summary>
+        private double[] Gaps(int count)
         {
-            double sum = 0, end = double.NaN;
+            double[] r = new double[count];
+            double end = double.NaN;
             int word = 0;
             foreach (Placed p in Glyphs)
             {
                 if (p.Blank) continue;
                 if (p.Word != word)
                 {
-                    sum += p.S - end;
+                    r[p.Word - 1] = p.S - end;
                     word = p.Word;
                 }
                 end = p.S + p.Width;
             }
-            return sum;
+            return r;
+        }
+
+        /// <summary>
+        /// How far each word moves when every gap gets the same share. A gap that was wide before, like the one between two
+        /// sentences, stops at a limit and leaves the rest to the others, so that the line does not fall into two.
+        /// </summary>
+        private static double[] Shares(double[] gaps, double share, double limit)
+        {
+            double total = share * gaps.Length, room = 0;
+            double[] rooms = Array.ConvertAll(gaps, g => Math.Max(0, limit - g)), r = new double[gaps.Length + 1];
+            foreach (double x in rooms) room += x;
+            if (share > 0 && room > total)
+            {
+                double[] sorted = (double[])rooms.Clone();
+                Array.Sort(sorted);
+                double left = total;
+                int n = 0;
+                while (sorted[n] * (sorted.Length - n) < left) left -= sorted[n++];
+                share = left / (sorted.Length - n);
+            }
+            else rooms = Array.ConvertAll(gaps, g => double.MaxValue);
+            for (int i = 0; i < gaps.Length; i++) r[i + 1] = r[i] + Math.Min(rooms[i], share);
+            return r;
         }
     }
 }

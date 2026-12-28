@@ -30,15 +30,15 @@ $html = @"
 <!DOCTYPE html><html lang="vi"><head><meta charset="utf-8"><style>
 @page { size: A4; margin: 15mm } body { font: 12pt 'Times New Roman'; position: relative } p { margin: 5pt 0 }
 h1 { font: bold 16pt 'Times New Roman'; text-align: center } td { border: 1px solid #555; padding: 3pt 8pt } td + td { text-align: right }
-.stamp { position: absolute; left: 330pt; top: 430pt; transform: rotate(-24deg); color: #b00; font: bold 20pt Arial; border: 3px solid #b00; padding: 4pt 10pt; white-space: nowrap }
+.stamp { position: absolute; left: 330pt; top: 330pt; transform: rotate(-24deg); color: #b00; font: bold 20pt Arial; border: 3px solid #b00; padding: 4pt 10pt; white-space: nowrap }
 .mark { position: absolute; left: 40pt; top: 300pt; transform: rotate(-45deg); color: #000; opacity: .12; font: bold 70pt Arial }
-.glass { position: absolute; left: 0; top: 595pt; width: 300pt; height: 24pt; background: rgba(255, 210, 0, .5) }
-.box { position: absolute; left: 0; top: 625pt; width: 300pt; height: 24pt; background: #fff }
-.under { position: absolute; left: 4pt; margin: 0; font-size: 12pt }
+.glass { position: absolute; left: 200pt; top: 445pt; width: 230pt; height: 22pt; background: rgba(255, 210, 0, .5) }
+.box { position: absolute; left: 200pt; top: 470pt; width: 230pt; height: 22pt; background: #fff }
+.under { position: absolute; left: 204pt; margin: 0; font-size: 12pt }
 </style></head><body>
 <h1>CỘNG HOÀ XÃ HỘI CHỦ NGHĨA VIỆT NAM</h1>$($lines -join "`n")
 <table style="border-collapse: collapse; font: 11pt Arial"><tr><td>Máy in laser</td><td>3.250.000</td></tr><tr><td>Giấy in</td><td>75.000</td></tr></table>
-<p class="under" style="top:600pt">Dòng nằm dưới lớp màu trong suốt</p><p class="under" style="top:630pt">Dòng bị khung trắng che mất</p>
+<p class="under" style="top:449pt">Dòng nằm dưới lớp màu trong suốt</p><p class="under" style="top:474pt">Dòng bị khung trắng che mất</p>
 <div class="glass"></div><div class="box"></div><div class="stamp">ĐÃ THANH TOÁN</div><div class="mark">BẢN SAO</div>
 </body></html>
 "@
@@ -109,8 +109,12 @@ foreach ($f in Get-ChildItem $Out -Filter *.pdf | Where-Object { $_.Name -notlik
     $made++
     "==== $($f.Name), $($f.Length) bytes"
     & $Tests dump $f.FullName | Select-Object -First 60
-    & $Tests letters $f.FullName 0 (Join-Path $Out "moi-$($f.Name)")
+    $said = & $Tests letters $f.FullName 0 (Join-Path $Out "moi-$($f.Name)")
     if ($LASTEXITCODE) { $bad++ }
+    $said
+    # The file was made here, so every font in it has to be found again.
+    $lost = @($said | Where-Object { $_.Contains('(not installed)') }).Count
+    if ($lost) { $bad++; "$lost lines whose font is not recognised" }
     foreach ($c in 'edit', 'rewrite', 'shapes', 'broken', 'session') {
         $log = Join-Path $Out "$($f.BaseName)-$c.txt"
         & $Tests $c $f.FullName > $log 2>&1

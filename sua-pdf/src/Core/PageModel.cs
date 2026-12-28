@@ -396,9 +396,12 @@ namespace SuaPdf.Core
                 foreach (KeyValuePair<string, PdfObj> kv in all.Map)
                 {
                     PdfDict d = Doc.Resolve(kv.Value) as PdfDict;
-                    if (d == null || !seen.Add(d) || FontLibrary.Key(PdfFont.PlainName(PdfFont.NameOf(Doc, d))) != key) continue;
+                    if (d == null || !seen.Add(d)) continue;
+                    // Only a font that is numbered instead of named has to be opened to know what it is.
+                    string other = PdfFont.PlainName(PdfFont.NameOf(Doc, d));
+                    if (FontLibrary.Key(other) != key && !other.StartsWith("CIDFont+", StringComparison.Ordinal)) continue;
                     PdfFont f = Doc.FontFor(d);
-                    if (Replaceable(f)) r.Add(Remember(f, kv.Value));
+                    if (FontLibrary.Key(f.Name) == key && Replaceable(f)) r.Add(Remember(f, kv.Value));
                 }
             }
             return r;

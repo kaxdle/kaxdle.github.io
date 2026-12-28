@@ -37,7 +37,10 @@ namespace SuaPdf.Core
         public readonly PdfDict Dict;
         public readonly string Subtype;
 
-        /// <summary>PostScript name without the subset tag.</summary>
+        /// <summary>
+        /// PostScript name without the subset tag. When the embedded font knows its name, that one: the printer of Windows
+        /// numbers all fonts of a file ("CIDFont+F1"), which tells nobody that it is Times New Roman Bold.
+        /// </summary>
         public readonly string Name;
         public readonly bool IsSubset, IsComposite, Vertical;
         public bool IsEmbedded { get; private set; }
@@ -54,14 +57,23 @@ namespace SuaPdf.Core
         /// </summary>
         public double EmScale { get; private set; }
 
-        /// <summary>-1 for Type 3 fonts whose glyph space points down.</summary>
-        public double UpSign { get { return type3Matrix.D < 0 ? -1 : 1; } }
+        /// <summary>
+        /// -1 when the letters themselves are drawn upside down and the text matrix turns them over, which a Type 3 font may do.
+        /// The font does not tell: that its matrix points down only means that its letters are drawn that way too.
+        /// </summary>
+        public double UpSign { get { return upSign < 0 ? -1 : 1; } }
+
+        /// <summary>Text on a page is not mirrored. Where its matrix is, the letters have to be as well.</summary>
+        internal void SeeUsed(Matrix toPage, double stretch)
+        {
+            if (upSign == 0) upSign = Subtype == "Type3" && toPage.Det * stretch < 0 ? -1 : 1;
+        }
 
         private readonly Dictionary<int, FontChar> chars = new Dictionary<int, FontChar>();
         private readonly CMap toUnicode;
         private readonly LegacyVietnamese legacy;
         private Dictionary<string, FontChar> reverse;
-        private int nextPlaceholder = FirstPlaceholder;
+        private int nextPlaceholder = FirstPlaceholder, upSign;
 
         // simple fonts
         private readonly string[] names = new string[256];
@@ -87,16 +99,17 @@ namespace SuaPdf.Core
         private CffFont cff;
         private Type1Font type1;
 
+        /// <summary>What the embedded font says about its style; null when it has lost its names.</summary>
+        private bool? ownBold, ownItalic;
+
         public PdfFont(PdfDocument doc, PdfDict dict)
         {
             this.doc = doc;
             Dict = dict;
             Subtype = doc.GetName(dict, "Subtype") ?? "Type1";
             string baseName = NameOf(doc, dict);
-            Name = PlainName(baseName);
-            IsSubset = Name != baseName;
+            IsSubset = PlainName(baseName) != baseName;
             IsComposite = Subtype == "Type0";
-            legacy = LegacyVietnamese.For(Name);
 
             PdfObj tu = doc.Get(dict, "ToUnicode");
             if (tu is PdfStream || tu is PdfName)
@@ -126,7 +139,9 @@ namespace SuaPdf.Core
 
             int flags = descriptor == null ? 0 : doc.GetInt(descriptor, "Flags", 0);
             symbolic = (flags & 4) != 0 && (flags & 32) == 0;
-            LoadProgram(descriptor);
+            string own = LoadProgram(descriptor);
+            Name = own == null || FontLibrary.Key(own) == FontLibrary.Key(PlainName(baseName)) ? PlainName(baseName) : own;
+            legacy = LegacyVietnamese.For(Name);
             if (!IsComposite) ReadSimple(descriptor);
             ReadStyle(descriptor, flags);
             ReadHeights(descriptor);
@@ -144,26 +159,34 @@ namespace SuaPdf.Core
 
         // ---------------------------------------------------------------- loading
 
-        private void LoadProgram(PdfDict descriptor)
+        /// <summary>Reads the embedded font and returns the name it was made with, if it still has it.</summary>
+        private string LoadProgram(PdfDict descriptor)
         {
             if (Subtype == "Type3")
             {
                 IsEmbedded = true;
-                return;
+                return null;
             }
-            if (descriptor == null) return;
+            if (descriptor == null) return null;
             PdfStream f1 = doc.Get(descriptor, "FontFile") as PdfStream, f2 = doc.Get(descriptor, "FontFile2") as PdfStream, f3 = doc.Get(descriptor, "FontFile3") as PdfStream;
             PdfStream f = f2 ?? f3 ?? f1;
-            if (f == null) return;
+            if (f == null) return null;
             IsEmbedded = true;
+            string own = null;
             try
             {
                 byte[] b = doc.Decode(f);
-                if (b.Length < 4) return;
+                if (b.Length < 4) return null;
                 // Trust the data rather than the key: mislabelled programs are common.
                 if ((b[0] == 0 && b[1] == 1 && b[2] == 0) || (b[0] == 't' && b[1] == 'r') || (b[0] == 'O' && b[1] == 'T') || (b[0] == 't' && b[1] == 't'))
                 {
                     trueType = TrueTypeFont.Parse(b, 0);
+                    if (trueType != null && trueType.HasOwnName)
+                    {
+                        own = string.IsNullOrEmpty(trueType.PostScriptName) ? trueType.FullName ?? trueType.Family : trueType.PostScriptName;
+                        ownBold = trueType.IsBold;
+                        ownItalic = trueType.IsItalic;
+                    }
                     if (trueType != null && !trueType.HasGlyf && trueType.Cff != null)
                     {
                         cff = trueType.Cff;
@@ -176,6 +199,7 @@ namespace SuaPdf.Core
             catch (PdfException)
             {
             }
+            return own;
         }
 
         private static string StandardAlias(string name)
@@ -320,13 +344,20 @@ namespace SuaPdf.Core
 
         private static bool Has(string s, string part) { return s.IndexOf(part, StringComparison.OrdinalIgnoreCase) >= 0; }
 
+        /// <summary>Whether the name of a font says that its letters are bold.</summary>
+        internal static bool SaysBold(string name)
+        {
+            return Has(name, "Bold") || Has(name, "Black") || Has(name, "Heavy") || Has(name, "Demi") || name.EndsWith("-Medi", StringComparison.Ordinal)
+                || name.EndsWith("-MediItal", StringComparison.Ordinal) || name.StartsWith("CMBX", StringComparison.Ordinal);
+        }
+
         private void ReadStyle(PdfDict descriptor, int flags)
         {
-            Bold = Has(Name, "Bold") || Has(Name, "Black") || Has(Name, "Heavy") || Has(Name, "Demi") || Name.EndsWith("-Medi", StringComparison.Ordinal)
-                || Name.EndsWith("-MediItal", StringComparison.Ordinal) || Name.StartsWith("CMBX", StringComparison.Ordinal) || (flags & (1 << 18)) != 0
-                || (descriptor != null && doc.GetNum(descriptor, "FontWeight", 400) >= 600);
-            Italic = Has(Name, "Italic") || Has(Name, "Oblique") || Name.EndsWith("Ital", StringComparison.Ordinal) || (flags & 64) != 0
-                || (descriptor != null && Math.Abs(doc.GetNum(descriptor, "ItalicAngle", 0)) > 1);
+            // Bold and slanted here mean the shape of the letters. A regular font that is only drawn bold stays a regular one.
+            Bold = ownBold ?? (SaysBold(Name) || (flags & (1 << 18)) != 0 || (descriptor != null && doc.GetNum(descriptor, "FontWeight", 400) >= 600)
+                || (trueType != null && trueType.IsBold && !Has(Name, "Regu")));
+            Italic = Has(Name, "Italic") || Has(Name, "Oblique") || Name.EndsWith("Ital", StringComparison.Ordinal) || (ownItalic ?? ((flags & 64) != 0
+                || (descriptor != null && Math.Abs(doc.GetNum(descriptor, "ItalicAngle", 0)) > 1) || (trueType != null && trueType.IsItalic)));
             Fixed = (flags & 1) != 0 || Has(Name, "Courier") || Has(Name, "Mono") || Has(Name, "Consol");
             bool? serif = HasSerifName(Name);
             if (serif == null && trueType != null) serif = trueType.Serif;

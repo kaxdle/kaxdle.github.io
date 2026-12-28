@@ -139,7 +139,10 @@ namespace SuaPdf.Core
     {
         // All in em. A word gap in badly justified text can approach a full em. Where words are set apart by gaps only, the
         // gaps of a tightly set line go down to 0.16; between letters they hardly ever reach 0.14.
-        private const double MaxGap = 1.0, MaxOverlap = 0.6, SpaceGap = 0.2, TightGap = 0.155, IdeographGap = 0.45, CellGap = 0.12;
+        private const double MaxGap = 1.0, MaxOverlap = 0.6, SpaceGap = 0.2, TightGap = 0.155, IdeographGap = 0.45;
+
+        // Two cells of a table are further apart than two words, and the text jumps from one to the other.
+        private const double CellGap = 0.36, CellJump = 0.12, CellJumpInside = 0.45;
         private const double MaxBaselineShift = 0.12;
 
         public static List<TextLine> Build(PageModel m)
@@ -167,8 +170,35 @@ namespace SuaPdf.Core
                     if (cur != null && CanFollow(cur, piece, m.Rules, cuts)) Append(cur, piece);
                     else lines.Add(cur = piece);
                 }
-            return JoinScattered(lines, m.Rules, cuts);
+            lines = JoinScattered(lines, m.Rules, cuts);
+            TakeSpaces(lines);
+            return lines;
         }
+
+        /// <summary>
+        /// Puts a space that was drawn on its own into the gap it fills. Otherwise it would be lost, and the text would seem to
+        /// jump there.
+        /// </summary>
+        private static void TakeSpaces(List<TextLine> lines)
+        {
+            HashSet<TextLine> spaces = new HashSet<TextLine>(lines.FindAll(l => !l.Glyphs.Exists(NoSpace))), taken = new HashSet<TextLine>();
+            if (spaces.Count == 0 || (long)spaces.Count * lines.Count > 4000000) return;
+            foreach (TextLine s in spaces)
+                foreach (TextLine l in lines)
+                {
+                    PointD by = s.Origin - l.Origin;
+                    if (Math.Abs(by.Dot(l.N)) > MaxBaselineShift * Math.Min(l.Size, s.Size) || spaces.Contains(l) || !SameDirection(l, s) || IsUnseen(l) != IsUnseen(s)) continue;
+                    double shift = by.Dot(l.U), from = shift + s.Glyphs[0].S0, to = shift + s.Glyphs[s.Glyphs.Count - 1].Next, slack = 0.05 * l.Em;
+                    int at = l.Glyphs.FindIndex(g => g.S0 > from + slack);
+                    if (at <= 0 || l.Glyphs[at].S0 < to - slack || l.Glyphs[at - 1].Next > from + slack) continue;
+                    foreach (LineGlyph g in s.Glyphs) l.Glyphs.Insert(at++, new LineGlyph { Op = g.Op, Index = g.Index, S0 = g.S0 + shift, S1 = g.S1 + shift, Next = g.Next + shift });
+                    taken.Add(s);
+                    break;
+                }
+            lines.RemoveAll(taken.Contains);
+        }
+
+        private static bool IsUnseen(TextLine l) { return l.Glyphs[0].Op.Hidden || l.Glyphs[0].Op.State.Tr == 3; }
 
         private static bool IsCut(Dictionary<TextOp, HashSet<int>> cuts, TextOp t, int glyph)
         {
@@ -196,7 +226,7 @@ namespace SuaPdf.Core
             double size = Math.Abs(s.FontSize) * s.Font.EmScale * up.Length * lean, em = Math.Abs(s.FontSize * (vert ? 1 : s.Th)) * s.Font.EmScale * k;
 
             int from = 0, word = 0;
-            double ahead = double.MinValue;
+            double ahead = double.MinValue, free = 0;
             PointD first = Start(t, 0, m);
             for (int i = 1; i <= t.Glyphs.Length; i++)
             {
@@ -206,9 +236,14 @@ namespace SuaPdf.Core
                     double next = (p.X + p.Adv) * sign, x = t.Glyphs[0].X;
                     ahead = IsMark(p.Char.Text) ? Math.Max(ahead, next) : next;
                     double gap = (t.Glyphs[i].X * sign - ahead) * k;
-                    bool space = IsSpace(t.Glyphs[i].Char.Text), cell = !space && word >= from
+                    free = Math.Max(free, gap);
+                    bool space = IsSpace(t.Glyphs[i].Char.Text), cell = !space && word >= from && free > CellJumpInside * em
                         && IsCell(rules, first, u, n, size, em, (w.X - x + w.W) * sign * k, (t.Glyphs[i].X - x) * sign * k);
-                    if (!space) word = i;
+                    if (!space)
+                    {
+                        word = i;
+                        free = 0;
+                    }
                     if (IsCut(cuts, t, i)) cell = true;
                     if ((!cell && IsNext(gap, p.Char.Text, p.Adv * sign * k, em)) || IsMark(t.Glyphs[i].Char.Text)) continue;
                 }
@@ -241,7 +276,10 @@ namespace SuaPdf.Core
             return (t.Shift(t.Glyphs[glyph].X) * Matrix.Translate(0, t.State.Font.Vertical ? 0 : t.State.Ts) * m).Apply(0, 0);
         }
 
-        /// <summary>True when a drawn line stands between the end of one word and the start of the next.</summary>
+        /// <summary>
+        /// True when a drawn line stands between the end of one word and the start of the next. Only asked where the text jumps:
+        /// words joined by a space are one text, even if it runs over the border of its cell.
+        /// </summary>
         private static bool IsCell(Rules rules, PointD origin, PointD u, PointD n, double size, double em, double end, double start)
         {
             return start - end > CellGap * em && rules.Between(origin, u, n, size, end - 0.05 * em, start + 0.05 * em);
@@ -293,7 +331,11 @@ namespace SuaPdf.Core
             if (IsMark(b.Glyphs[0].Char.Text) && gap > -1.2 * em && gap < 0) return true;
             if (!IsNext(gap, last.Char.Text, last.Next - last.S0, em)) return false;
             int end = a.Glyphs.FindLastIndex(NoSpace), start = b.Glyphs.FindIndex(NoSpace);
-            return end < 0 || start < 0 || !IsCell(rules, a.Origin, a.U, a.N, Math.Min(a.Size, b.Size), em, a.Glyphs[end].S1, (b.Origin - a.Origin).Dot(a.U) + b.Glyphs[start].S0);
+            if (end < 0 || start < 0) return true;
+            double free = gap;
+            for (int i = end + 1; i < a.Glyphs.Count; i++) free = Math.Max(free, a.Glyphs[i].S0 - a.Glyphs[i - 1].Next);
+            for (int i = 1; i <= start; i++) free = Math.Max(free, b.Glyphs[i].S0 - b.Glyphs[i - 1].Next);
+            return free <= CellJump * em || !IsCell(rules, a.Origin, a.U, a.N, Math.Min(a.Size, b.Size), em, a.Glyphs[end].S1, (b.Origin - a.Origin).Dot(a.U) + b.Glyphs[start].S0);
         }
 
         private static bool NoSpace(LineGlyph g) { return !IsSpace(g.Char.Text); }

@@ -67,7 +67,10 @@ namespace SuaPdf.Core
 
         private static long Key(int x, int y) { return ((long)x << 32) ^ (uint)y; }
 
-        /// <summary>True when a line crosses the lower half of the letters between two places on a baseline.</summary>
+        /// <summary>
+        /// True when a line crosses the lower half of the letters between two places on a baseline. It has to stand upright to
+        /// the text: slanted text that runs over a table is not in its cells.
+        /// </summary>
         public bool Between(PointD origin, PointD u, PointD n, double size, double from, double to)
         {
             if (count == 0 || !(to > from)) return false;
@@ -89,7 +92,9 @@ namespace SuaPdf.Core
                         PointD a = r.A - origin, b = r.B - origin;
                         double ha = a.Dot(n), hb = b.Dot(n);
                         if (Math.Min(ha, hb) > low || Math.Max(ha, hb) < high) continue;
-                        double sa = a.Dot(u), k = (b.Dot(u) - sa) / (hb - ha), at = sa + (low - ha) * k, end = sa + (high - ha) * k;
+                        double sa = a.Dot(u), k = (b.Dot(u) - sa) / (hb - ha);
+                        if (Math.Abs(k) > 0.2) continue;
+                        double at = sa + (low - ha) * k, end = sa + (high - ha) * k;
                         if (at > from && at < to && end > from && end < to) return true;
                     }
                 }
