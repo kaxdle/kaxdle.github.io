@@ -69,6 +69,12 @@ namespace SuaPdf.Core
         /// <summary>Position among the forms invoked by the parent.</summary>
         public int Order;
         public int ChildForms;
+
+        /// <summary>How often the content names each picture and form of <see cref="Resources"/>.</summary>
+        internal readonly Dictionary<string, int> Uses = new Dictionary<string, int>(StringComparer.Ordinal);
+
+        /// <summary>It has no resources of its own.</summary>
+        internal bool Borrows { get { return Parent != null && Parent.Resources == Resources; } }
     }
 
     /// <summary>Colour in effect. The operator bytes are remembered so the exact colour can be set again.</summary>
@@ -123,12 +129,16 @@ namespace SuaPdf.Core
         public readonly Matrix Ctm;
         public readonly ClipChain Older;
 
-        public ClipChain(int start, int end, Matrix ctm, ClipChain older)
+        /// <summary>This one and all older ones are upright boxes, so that their bounds say everything.</summary>
+        public readonly bool Plain;
+
+        public ClipChain(int start, int end, Matrix ctm, ClipChain older, bool box)
         {
             Start = start;
             End = end;
             Ctm = ctm;
             Older = older;
+            Plain = box && (older == null || older.Plain);
         }
     }
 
@@ -298,11 +308,107 @@ namespace SuaPdf.Core
         public Matrix PathCtm;
         public int PixelWidth, PixelHeight;
 
+        /// <summary>The picture itself. One that is written into the content has the short names used there.</summary>
+        public PdfStream Image;
+        public bool Inline;
+
+        /// <summary>What the content calls the picture or form, and what the resources have under that name.</summary>
+        public string Name;
+        internal PdfObj Ref;
+
+        /// <summary>A picture that only says where to paint; the colour comes from the page.</summary>
+        public bool Stencil;
+
         /// <summary>Contents, for forms and annotations.</summary>
         public Container Content;
 
         /// <summary>The part of the page that someone would call this shape; empty when there is nothing to see.</summary>
         public RectD Body { get { return Kind == ShapeKind.Form ? Content.Shown.Intersect(Bounds) : Bounds; } }
+
+        /// <summary>From its own space to the page.</summary>
+        private Matrix Own { get { return Kind == ShapeKind.Image ? State.Ctm : Kind == ShapeKind.Path ? PathCtm : Kind == ShapeKind.Form ? Content.StartCtm : Matrix.Identity; } }
+
+        /// <summary>
+        /// The sides that someone would take hold of. Those of something turned are turned too; whatever is cropped
+        /// or made of many parts has an upright box around what can be seen of it.
+        /// </summary>
+        public Quad Grip
+        {
+            get
+            {
+                RectD seen = Body;
+                Quad upright = Quad.FromRect(seen, Matrix.Identity), own = Quad;
+                if (seen.IsEmpty || Kind == ShapeKind.Annotation || Kind == ShapeKind.Shading) return upright;
+                if (Outline != null && !FourSides(Outline, out own))
+                {
+                    Matrix there = Own, back;
+                    if (there.IsUpright || !there.TryInvert(out back)) return upright;
+                    RectD b = RectD.Empty;
+                    foreach (PointD[] part in Outline)
+                        foreach (PointD p in part) b.Add(back.Apply(p));
+                    own = Quad.FromRect(b, there);
+                }
+                if (own.IsUpright) return upright;
+                RectD all = own.Bounds;
+                double near = 0.5 + (Stroke ? State.LineWidth * Math.Sqrt(Math.Abs(State.Ctm.Det)) : 0);
+                if (Math.Abs(all.X0 - seen.X0) > near || Math.Abs(all.Y0 - seen.Y0) > near || Math.Abs(all.X1 - seen.X1) > near || Math.Abs(all.Y1 - seen.Y1) > near) return upright;
+                // Counter-clockwise, like everything else that has corners here.
+                return (own.P1 - own.P0).Cross(own.P3 - own.P0) < 0 ? new Quad(own.P1, own.P0, own.P3, own.P2) : own;
+            }
+        }
+
+        /// <summary>By how many degrees someone who reads the page sees it turned, counter-clockwise.</summary>
+        /// <param name="page">By how much the page itself is turned.</param>
+        /// <param name="shown">What is known about the picture, if it is one: the file may hold it lying on its side.</param>
+        public double AngleOn(int page, Picture shown = null)
+        {
+            Matrix m = Own, back;
+            if (shown != null && shown.Upright.TryInvert(out back)) m = back * m;
+            if (Kind == ShapeKind.Path && m.IsUpright)
+            {
+                // A drawing has no upper side; what counts is how far it is from being straight.
+                Quad g = Grip;
+                double skew = g.IsUpright ? 0 : Math.Atan2(g.P1.Y - g.P0.Y, g.P1.X - g.P0.X) * 180 / Math.PI;
+                return skew - 90 * Math.Round(skew / 90);
+            }
+            if (Kind == ShapeKind.Annotation || Kind == ShapeKind.Shading) return 0;
+            double a = Math.Atan2(m.B, m.A) * 180 / Math.PI - page;
+            a -= 360 * Math.Round(a / 360);
+            // One that is mirrored counts as mirrored whichever way makes it less turned.
+            return m.Det < 0 && Math.Abs(a) > 90 ? a - 180 * Math.Sign(a) : a;
+        }
+
+        /// <summary>Nothing but a straight line, whatever number of pieces it has.</summary>
+        internal bool IsStraight(out PointD along)
+        {
+            along = new PointD();
+            if (Kind != ShapeKind.Path) return false;
+            PointD[][] all = Outline ?? new[] { new[] { Quad.P0, Quad.P1, Quad.P2, Quad.P3 } };
+            PointD from = all[0].Length == 0 ? Quad.P0 : all[0][0];
+            foreach (PointD[] part in all)
+                foreach (PointD p in part)
+                    if ((p - from).Length > along.Length) along = p - from;
+            double n = along.Length;
+            if (n < 1e-3) return false;
+            along = along * (1 / n);
+            foreach (PointD[] part in all)
+                foreach (PointD p in part)
+                    if (Math.Abs(along.Cross(p - from)) > 1e-3) return false;
+            return true;
+        }
+
+        /// <summary>An outline with four corners and opposite sides alike.</summary>
+        private static bool FourSides(PointD[][] outline, out Quad q)
+        {
+            q = new Quad();
+            if (outline.Length != 1) return false;
+            PointD[] p = outline[0];
+            int n = p.Length;
+            if (n == 5 && (p[4] - p[0]).Length < 1e-3) n = 4;
+            if (n != 4 || (p[0] - p[1] + p[2] - p[3]).Length > 1e-3 * (p[2] - p[0]).Length) return false;
+            q = new Quad(p[0], p[1], p[2], p[3]);
+            return true;
+        }
 
         public bool Covers(PointD p)
         {
@@ -341,8 +447,22 @@ namespace SuaPdf.Core
             return Kind == o.Kind && Fill == o.Fill && Stroke == o.Stroke && PixelWidth == o.PixelWidth && PixelHeight == o.PixelHeight
                 && (Kind != ShapeKind.Path || !Fill || State.Fill.Argb == o.State.Fill.Argb)
                 && Math.Abs(Bounds.X0 - o.Bounds.X0) < near && Math.Abs(Bounds.Y0 - o.Bounds.Y0) < near && Math.Abs(Bounds.X1 - o.Bounds.X1) < near && Math.Abs(Bounds.Y1 - o.Bounds.Y1) < near
-                && (Content == null ? 0 : Content.ChildForms) == (o.Content == null ? 0 : o.Content.ChildForms);
+                && (Content == null ? 0 : Content.ChildForms) == (o.Content == null ? 0 : o.Content.ChildForms)
+                && (Kind != ShapeKind.Form || Alike(Content, o.Content)) && (Kind != ShapeKind.Image || Same(Image, o.Image));
         }
+
+        /// <summary>Scanned pages all have a picture of the same size in the same place, yet every one is different.</summary>
+        private static bool Same(PdfStream a, PdfStream b)
+        {
+            if (a == b) return true;
+            if (a.Len != b.Len || a.CryptNum != b.CryptNum) return false;
+            for (int i = 0; i < a.Len; i++)
+                if (a.Buf[a.Off + i] != b.Buf[b.Off + i]) return false;
+            return true;
+        }
+
+        /// <summary>A header may tell the number of the page. Whole pages that someone wrapped up are something else.</summary>
+        private static bool Alike(Container a, Container b) { return a.Stream == b.Stream || Math.Abs(a.Data.Length - b.Data.Length) <= 16 + Math.Max(a.Data.Length, b.Data.Length) / 10; }
 
         private static double Distance(PointD p, PointD a, PointD b)
         {

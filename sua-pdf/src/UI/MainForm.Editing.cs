@@ -67,6 +67,9 @@ namespace SuaPdf.UI
         private Layer origin;
         private LineChange total;
 
+        /// <summary>Stands for the latest search for the same thing on other pages; the result of an older one is of no interest.</summary>
+        private object offer;
+
         private PageModel brushModel;
         private TextLine brushLine;
 
@@ -299,6 +302,8 @@ namespace SuaPdf.UI
             hoverPage = -1;
             brushModel = null;
             brushLine = null;
+            colors = null;
+            named = null;
             guides.Clear();
             ResetChange();
             // Windows would hand the keyboard to the next box it finds, the font size for instance.
@@ -317,6 +322,7 @@ namespace SuaPdf.UI
             outlines = new List<Quad>();
             origin = null;
             total = null;
+            colors = null;
             guides.Clear();
             ResetChange();
             line.Visible = false;
@@ -334,6 +340,7 @@ namespace SuaPdf.UI
         {
             change = new LineChange { Keep = keep, FitWidth = fitWidth2 };
             kind = "";
+            quick = null;
         }
 
         /// <param name="caret">Where in the text to put the caret; -1 selects the whole text.</param>
@@ -541,10 +548,11 @@ namespace SuaPdf.UI
                 {
                     foreach (Layer l in chosen)
                         if (l.Line != null) e.ChangeLine(l.Line, change);
-                        else e.ChangeShape(l.Shape, change.Move, change.Color, change.Alpha);
+                        else e.ChangeShape(l.Shape, change);
                 });
                 bool moved = change.Text == null && change.Scale == 1 && change.Font == null && change.Own == null && !change.Respace;
-                outlines = moved ? chosen.ConvertAll(delegate(Layer l) { return l.Box.Transform(change.Move); }) : Find(session.Model(Page), result).ConvertAll(delegate(Layer l) { return l.Box; });
+                // The mouse knows better where they are.
+                if (drag == Drag.None) outlines = moved ? chosen.ConvertAll(delegate(Layer l) { return l.Box.Transform(change.Move); }) : Find(session.Model(Page), result).ConvertAll(delegate(Layer l) { return l.Box; });
             }
             canvas.Reload();
             canvas.Invalidate();
@@ -578,7 +586,11 @@ namespace SuaPdf.UI
             foreach (Layer old in chosen)
             {
                 Layer n = null;
-                if (old.Line == null) n = Picking.Moved(now, old.Shape, change.Move);
+                if (old.Line == null)
+                {
+                    ShapeItem s = chosen.Count == 1 && after != null ? after.FindShape(now) : null;
+                    n = s != null ? new Layer(s) : Picking.Moved(now, old.Shape, change.Move);
+                }
                 else if (chosen.Count == 1)
                 {
                     TextLine l = change.Text != null && LineIsBlank(change.Text) ? null : after.FindLine(now);
@@ -600,6 +612,8 @@ namespace SuaPdf.UI
             // A number that was typed but not confirmed belongs to the selection, not to what comes next.
             side.SizeBox.Take();
             side.AngleBox.Take();
+            side.HueBox.Take();
+            FinishColors();
             if (stale) PreviewNow();
             if (writing != null)
             {
@@ -617,6 +631,8 @@ namespace SuaPdf.UI
             PageModel now = session.Model(Page);
             List<Layer> found = Find(now, result);
             if (total != null) total = Together(total, change);
+            // On other pages it goes to the very same place, however it got there.
+            if (total != null && total.Picture != null && !total.SamePlace && found.Count == 1) total.Place = found[0].Shape.State.Ctm;
             Layer first = origin;
             LineChange done = total;
             model = now;
@@ -629,15 +645,18 @@ namespace SuaPdf.UI
             if (line.Visible && chosen.Count == 1 && chosen[0].Line != null && line.Value != chosen[0].Line.Text && !line.Typing) line.Visible = false;
             canvas.Invalidate();
             UpdateBar();
-            if (first != null && label == "Sửa chữ") OfferEverywhere(first, done, Page, "Sửa");
+            string verb = label == "Sửa chữ" ? "Sửa" : label == NewPicture ? "Thay" : label == NewColors ? "Đổi màu" : null;
+            if (first != null && verb != null) OfferEverywhere(first, done, Page, verb);
         }
 
-        /// <summary>Two changes to the same line, one after the other, as one.</summary>
+        /// <summary>Two changes to the same thing, one after the other, as one.</summary>
         private static LineChange Together(LineChange a, LineChange b)
         {
             return new LineChange
             {
                 Text = b.Text ?? a.Text,
+                Picture = b.Picture ?? a.Picture,
+                SamePlace = b.Picture == null ? a.SamePlace : b.SamePlace && (a.Picture == null || a.SamePlace),
                 Move = a.Move * b.Move,
                 Scale = a.Scale * b.Scale,
                 Font = b.Font ?? (b.Own == null ? a.Font : null),
@@ -666,12 +685,9 @@ namespace SuaPdf.UI
             if (session == null) return;
             Guard(delegate
             {
-                bool pending = session.HasPending || stale;
-                soon.Stop();
-                stale = false;
-                int[] pages = pending ? null : session.Undo();
-                if (pending) session.Drop();
-                AfterHistory(pages);
+                // As a step of its own, the change in progress can be brought back again.
+                Settle();
+                AfterHistory(session.Undo());
             });
         }
 
@@ -687,6 +703,7 @@ namespace SuaPdf.UI
 
         private void AfterHistory(int[] pages)
         {
+            offer = null;
             EndBrush();
             Deselect();
             SetHover(null, -1);
@@ -725,6 +742,9 @@ namespace SuaPdf.UI
                     break;
                 case "delete":
                     Delete();
+                    break;
+                case "picture":
+                    ReplacePicture();
                     break;
                 case "everywhere":
                     Settle();
@@ -770,7 +790,7 @@ namespace SuaPdf.UI
                 List<Layer> gone = chosen;
                 Layer first = chosen.Count == 1 ? chosen[0] : null;
                 int page = Page;
-                session.Do(model, gone.Count > 1 ? "Xoá " + gone.Count + " mục" : gone[0].Line != null ? "Xoá chữ" : "Xoá lớp phủ", delegate(PageEditor e)
+                session.Do(model, gone.Count > 1 ? "Xoá " + gone.Count + " mục" : gone[0].Line != null ? "Xoá chữ" : IsPicture(gone[0]) ? "Xoá ảnh" : "Xoá lớp phủ", delegate(PageEditor e)
                 {
                     foreach (Layer l in gone)
                         if (l.Line != null) e.DeleteLine(l.Line);
@@ -824,6 +844,7 @@ namespace SuaPdf.UI
         private void OfferEverywhere(Layer like, LineChange how, int page, string verb)
         {
             EditSession s = session;
+            object mine = offer = new object();
             if (s.PageCount < 2 || (like.Line != null && like.Line.Text.Trim().Length < 2)) return;
             ThreadPool.QueueUserWorkItem(delegate
             {
@@ -840,10 +861,15 @@ namespace SuaPdf.UI
                 if (found < 0 || IsDisposed) return;
                 BeginInvoke((Action)delegate
                 {
-                    if (session != s || brushLine != null) return;
+                    if (offer != mine || session != s || brushLine != null) return;
                     notice.Tell(Mood.Info, "Trang " + (found + 1) + " cũng có " + (like.Line != null ? "dòng chữ này" : "hình này") + ".", verb + " ở mọi trang", delegate
                     {
-                        Guard(delegate { RunEverywhere(like, how, page); });
+                        Guard(delegate
+                        {
+                            Settle();
+                            // What was done to it since then belongs to it as well.
+                            RunEverywhere(like, how != null && origin == like ? total : how, page);
+                        });
                     }, null, null);
                 });
             });
@@ -868,12 +894,13 @@ namespace SuaPdf.UI
                         if (how == null && l.Line != null) e.DeleteLine(l.Line);
                         else if (how == null) e.DeleteShape(l.Shape);
                         else if (l.Line != null) e.ChangeLine(l.Line, how);
-                        else e.ChangeShape(l.Shape, how.Move, how.Color, how.Alpha);
+                        else e.ChangeShape(l.Shape, how);
                     }
                     items += found.Count;
                     return true;
                 }, delegate(int page) { return report(page / (double)session.PageCount); }, notes);
             });
+            canvas.Focus();
             canvas.Reload();
             if (pages < 0) notice.Tell(Mood.Info, "Đã dừng, chưa có trang nào thay đổi.");
             else if (pages == 0) notice.Tell(Mood.Info, "Không trang nào khác có nội dung giống như vậy.");
@@ -1024,7 +1051,7 @@ namespace SuaPdf.UI
         /// <summary>Angle as the reader sees it, counter-clockwise from upright.</summary>
         private double ShownAngle(Layer l)
         {
-            double a = l.Line == null ? 0 : l.Line.Angle - model.Page.Rotate;
+            double a = l.Line != null ? l.Line.Angle - model.Page.Rotate : l.Shape.AngleOn(model.Page.Rotate, IsPicture(l) ? session.Pictures.Of(l.Shape) : null);
             a = Math.Round(a, 2) % 360;
             return a > 180 ? a - 360 : a <= -180 ? a + 360 : a;
         }
@@ -1079,14 +1106,22 @@ namespace SuaPdf.UI
             }
             ShapeItem s = l.Shape;
             side.SetAlpha(s.State == null ? 1 : s.State.FillAlpha * s.State.GroupAlpha);
-            side.AngleBox.Value = 0;
-            bool path = s.Kind == ShapeKind.Path;
+            side.AngleBox.Value = ShownAngle(l);
+            bool path = s.Kind == ShapeKind.Path, picture = IsPicture(l);
+            if (picture) common |= ShowPicture(s);
             if (path) side.Ink.Value = (s.Fill ? s.State.Fill : s.State.Stroke).Argb & 0xFFFFFF;
             RectD page = model.Page.Box;
-            bool scan = s.Kind == ShapeKind.Image && s.Body.Width * s.Body.Height > 0.7 * page.Width * page.Height && !model.Lines.Exists(delegate(TextLine x) { return !x.Hidden; });
+            bool scan = picture && s.Body.Width * s.Body.Height > 0.7 * page.Width * page.Height && !model.Lines.Exists(delegate(TextLine x) { return !x.Hidden; });
             side.Show(LayerList.NameOf(l), scan ? "Cả trang này là một tấm ảnh nên không có chữ để sửa trực tiếp. Dùng “Che vùng” quanh chữ cũ, rồi bấm “Viết chữ”."
-                : Math.Round(s.Body.Width) + " × " + Math.Round(s.Body.Height) + " pt. Xoá hoặc kéo ra chỗ khác để lộ chữ bên dưới.",
+                : About(l.Box),
                 common | (path ? SidePanel.Parts.Color : 0) | (s.Kind == ShapeKind.Annotation ? 0 : SidePanel.Parts.Alpha | SidePanel.Parts.Angle));
+        }
+
+        /// <summary>What to say about something chosen that is not text.</summary>
+        private string About(Quad box)
+        {
+            string size = Math.Round((box.P1 - box.P0).Length) + " × " + Math.Round((box.P3 - box.P0).Length) + " pt. ";
+            return size + (IsPicture(chosen[0]) ? "Kéo cạnh hoặc góc để co giãn, giữ Shift để giữ nguyên tỉ lệ." : "Xoá hoặc kéo ra chỗ khác để lộ chữ bên dưới.");
         }
 
         private void ShowLine(Layer l, SidePanel.Parts parts)
@@ -1152,7 +1187,8 @@ namespace SuaPdf.UI
         private const string HowTo =
             "• Bấm vào chữ rồi gõ. Chữ nghiêng, chữ chéo cũng sửa như vậy.\n\n" +
             "• Bấm thêm lần nữa vào cùng chỗ để chọn lớp nằm bên dưới.\n\n" +
-            "• Kéo để di chuyển. Kéo góc để đổi cỡ, kéo nút tròn để xoay.\n\n" +
+            "• Kéo để di chuyển. Kéo góc hoặc cạnh để đổi cỡ, giữ Shift để giữ nguyên tỉ lệ. Kéo nút tròn để xoay.\n\n" +
+            "• Bấm vào ảnh để thay ảnh khác hoặc xoay góc màu.\n\n" +
             "• “Nhìn xuyên” làm mờ lớp phủ, chữ bị che hiện màu cam.\n\n" +
             "• Kéo trên chỗ trống để chọn nhiều dòng. Giữ Ctrl khi bấm để chọn thêm.\n\n" +
             "• Dòng bị phần mềm khác làm xô lệch hoặc đổi font: chọn một dòng còn đúng, bấm “Chép định dạng”, rồi bấm vào dòng hỏng.";

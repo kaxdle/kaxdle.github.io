@@ -194,19 +194,33 @@ namespace SuaPdf.UI
         }
     }
 
-    /// <summary>Chooses a value from 0 to 100.</summary>
+    /// <summary>Chooses a whole number.</summary>
     internal sealed class Slider : Flat
     {
-        private int value = 100;
+        private readonly int low, high;
+        private int value;
+        private Func<int, Color> shade;
 
         /// <summary>While the knob is being dragged, and once when it is let go.</summary>
         public event Action<int> Sliding, Settled;
 
-        public Slider(string name)
+        public Slider(string name, int low, int high)
         {
             Text = name;
+            this.low = low;
+            this.high = high;
             Height = Theme.Px(26);
             Cursor = Cursors.Hand;
+        }
+
+        /// <summary>The colour that stands for a value; without it the bar only shows how much is chosen.</summary>
+        public Func<int, Color> Shade
+        {
+            set
+            {
+                shade = value;
+                Invalidate();
+            }
         }
 
         public int Value
@@ -214,17 +228,22 @@ namespace SuaPdf.UI
             get { return value; }
             set
             {
-                this.value = Math.Max(0, Math.Min(100, value));
+                this.value = Math.Max(low, Math.Min(high, value));
                 Invalidate();
             }
         }
 
         private int Pad { get { return Theme.Px(8); } }
 
+        /// <summary>Where a value is on the bar.</summary>
+        private float At(int v) { return Pad + (Width - 2 * Pad) * (v - low) / (float)(high - low); }
+
         private void Follow(int x)
         {
-            int v = (int)Math.Round((x - Pad) * 100.0 / Math.Max(1, Width - 2 * Pad));
-            v = Math.Max(0, Math.Min(100, v));
+            int v = low + (int)Math.Round((x - Pad) * (double)(high - low) / Math.Max(1, Width - 2 * Pad));
+            v = Math.Max(low, Math.Min(high, v));
+            // Nothing at all in the middle of the bar is easy to hit.
+            if (low < 0 && Math.Abs(x - At(0)) <= Theme.Px(3)) v = 0;
             if (v == value) return;
             Value = v;
             if (Sliding != null) Sliding(v);
@@ -245,23 +264,41 @@ namespace SuaPdf.UI
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
-            if (e.Button == MouseButtons.Left && Settled != null) Settled(value);
+            if (e.Button == MouseButtons.Left && Enabled && Settled != null) Settled(value);
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            float y = Height / 2f, x = Pad + (Width - 2 * Pad) * value / 100f, r = Theme.Px(Over ? 7 : 6);
-            using (Pen p = new Pen(Theme.Line, Theme.Px(4)))
-            {
-                p.StartCap = p.EndCap = LineCap.Round;
-                g.DrawLine(p, Pad, y, Width - Pad, y);
-                p.Color = Enabled ? Theme.Accent : Theme.Off;
-                if (x > Pad) g.DrawLine(p, Pad, y, x, y);
-            }
+            float y = Height / 2f, x = At(value), r = Theme.Px(Over && Enabled ? 7 : 6);
+            if (shade != null) PaintShades(g, y);
+            else
+                using (Pen p = new Pen(Theme.Line, Theme.Px(4)))
+                {
+                    p.StartCap = p.EndCap = LineCap.Round;
+                    g.DrawLine(p, Pad, y, Width - Pad, y);
+                    p.Color = Enabled ? Theme.Accent : Theme.Off;
+                    if (x > Pad) g.DrawLine(p, Pad, y, x, y);
+                }
             using (Brush b = new SolidBrush(Color.White)) g.FillEllipse(b, x - r, y - r, 2 * r, 2 * r);
             using (Pen p = new Pen(Enabled ? Theme.Accent : Theme.Off, Theme.Px(2))) g.DrawEllipse(p, x - r, y - r, 2 * r, 2 * r);
+        }
+
+        private void PaintShades(Graphics g, float y)
+        {
+            const int Stops = 36;
+            ColorBlend blend = new ColorBlend(Stops + 1);
+            for (int i = 0; i <= Stops; i++)
+            {
+                blend.Positions[i] = i / (float)Stops;
+                blend.Colors[i] = Enabled ? shade(low + (high - low) * i / Stops) : Theme.Line;
+            }
+            float h = Theme.Px(8);
+            RectangleF bar = new RectangleF(Pad, y - h / 2, Width - 2 * Pad, h);
+            using (GraphicsPath path = Theme.Round(bar, h / 2))
+            using (LinearGradientBrush b = new LinearGradientBrush(RectangleF.Inflate(bar, 1, 1), Color.White, Color.White, LinearGradientMode.Horizontal) { InterpolationColors = blend }) g.FillPath(b, path);
+            using (Pen p = new Pen(Theme.Dim, Theme.Px(1))) g.DrawLine(p, At(0), y + h / 2 + Theme.Px(1), At(0), y + h / 2 + Theme.Px(4));
         }
     }
 

@@ -4,12 +4,21 @@ using System.Text;
 
 namespace SuaPdf.Core
 {
-    /// <summary>What the user wants done with a line. Unset members leave that aspect alone.</summary>
+    /// <summary>What the user wants done with a line or a shape. Unset members leave that aspect alone.</summary>
     public sealed class LineChange
     {
         public string Text;
 
-        /// <summary>Move or rotation in page space.</summary>
+        /// <summary>Another picture instead of the one that is there.</summary>
+        public Picture Picture;
+
+        /// <summary>That picture is the same one in other colours, so it goes exactly where the old one is.</summary>
+        public bool SamePlace;
+
+        /// <summary>Where else it goes, from the unit square to the page and after everything else that is done; null puts it into the old one's place.</summary>
+        public Matrix? Place;
+
+        /// <summary>Move, rotation or stretching in page space.</summary>
         public Matrix Move = Matrix.Identity;
 
         /// <summary>Change of the font size, seen from the edge that stays in place.</summary>
@@ -62,7 +71,7 @@ namespace SuaPdf.Core
 
         public bool IsEmpty
         {
-            get { return Text == null && Move.IsIdentity && Scale == 1 && Font == null && Own == null && Color < 0 && Alpha < 0 && !ToFront && !Respace; }
+            get { return Text == null && Picture == null && Move.IsIdentity && Scale == 1 && Font == null && Own == null && Color < 0 && Alpha < 0 && !ToFront && !Respace; }
         }
     }
 

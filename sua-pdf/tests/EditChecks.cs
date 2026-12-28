@@ -37,7 +37,7 @@ namespace SuaPdf.Tests
                 gone.TryGetValue(t, out s);
                 GState st = t.State;
                 string style = "/" + st.Fill.Argb.ToString("X") + "/" + st.Stroke.Argb.ToString("X") + "/" + st.Tr + "/" + Math.Round(st.FillAlpha * st.GroupAlpha, 4) + "/"
-                    + Math.Round(st.FontSize * Math.Sqrt(Math.Abs(t.ToPage.Det * st.Th)), 2) + "/" + st.Font.Name + "/" + t.Container.Path;
+                    + Math.Round(st.FontSize * Math.Sqrt(Math.Abs(t.ToPage.Det * st.Th)), 2) + "/" + st.Font.Name + "/" + t.Container.Kind;
                 for (int i = 0; i < t.Glyphs.Length; i++)
                     if (s == null || !s.Contains(i))
                         r.Add(new Mark { Key = t.Glyphs[i].Char.Code + style, At = (t.Shift(t.Glyphs[i].X) * Matrix.Translate(0, st.Ts) * t.ToPage).Apply(0, 0) });
@@ -165,6 +165,7 @@ namespace SuaPdf.Tests
                             else if (kind != 2 && kind != 7 && kind != 9) err = Edges(l, found, text, keep);
                             else if (kind == 7 && found.Text == text && found.End - found.Start > (l.End - l.Start) * 1.3 * 1.01) err = "width " + (found.End - found.Start) + " of " + (l.End - l.Start) * 1.3;
                         }
+                        if (err == null && kind != 4 && CutOff(l, p.Box) == null) err = CutOff(found, p.Box);
                         if (err != null)
                         {
                             bad++;
@@ -231,6 +232,19 @@ namespace SuaPdf.Tests
             // Justified text may run over when it became far too long, and may stay short when the gaps would become too wide.
             bool ok = keep == Edge.Start ? left : keep == Edge.End ? right : keep == Edge.Center ? middle : left && (right || d > b || b - d > 0.4 * old.Em * gaps);
             return ok ? null : string.Format("aligned {0} but went from {1:0.00}..{2:0.00} to {3:0.00}..{4:0.00}", keep, a, b, c, d);
+        }
+
+        /// <summary>The first letter of a line that a crop hides, although it is on the page.</summary>
+        private static string CutOff(TextLine l, RectD page)
+        {
+            foreach (LineGlyph g in l.Glyphs)
+                foreach (double up in new[] { 0.1, 0.5 })
+                {
+                    PointD p = l.At((g.S0 + g.S1) / 2, up * l.Size);
+                    string c = g.Op.Glyphs[g.Index].Char.Text;
+                    if (!string.IsNullOrWhiteSpace(c) && page.Contains(p) && !g.Op.State.Clip.Inflate(0.8).Contains(p)) return "'" + c + "' at " + p + " is cut off in " + g.Op.Container.Path;
+                }
+            return null;
         }
 
         private static string Codes(string s)

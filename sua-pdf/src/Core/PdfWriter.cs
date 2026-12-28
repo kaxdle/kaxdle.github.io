@@ -46,9 +46,10 @@ namespace SuaPdf.Core
 
         // ---------------------------------------------------------------- whole document
 
-        public static void Save(PdfDocument doc, Stream output)
+        /// <param name="taken">Pictures and forms that were taken out of a page, with the names that they had there.</param>
+        public static void Save(PdfDocument doc, Stream output, ICollection<KeyValuePair<string, int>> taken = null)
         {
-            new PdfWriter(doc, output).WriteDocument();
+            new PdfWriter(doc, output).WriteDocument(taken);
         }
 
         private PdfObj Obj(int num)
@@ -85,7 +86,7 @@ namespace SuaPdf.Core
             replaced[meta.Num] = new PdfStream(d, bytes.GetBytes(text)) { Plain = xmp.CryptNum == 0 && xmp.Buf == doc.Data };
         }
 
-        private void WriteDocument()
+        private void WriteDocument(ICollection<KeyValuePair<string, int>> taken)
         {
             PdfDict trailer = new PdfDict();
             foreach (string k in new[] { "Root", "Info", "ID", "Encrypt" })
@@ -96,6 +97,7 @@ namespace SuaPdf.Core
             int encNum = encRef == null ? 0 : encRef.Num;
 
             List<int> live = Reachable(trailer);
+            if (taken != null && Forget(live, taken)) live = Reachable(trailer);
             bool objStm = doc.UsesObjectStreams;
             string version = doc.Version;
             if (objStm && string.CompareOrdinal(version, "1.5") < 0) version = "1.5";
@@ -174,6 +176,79 @@ namespace SuaPdf.Core
             List<int> list = new List<int>(seen);
             list.Sort();
             return list;
+        }
+
+        /// <summary>
+        /// Many programs give all pages one common list of pictures. What was taken out of a page would stay in the file
+        /// just for being on that list, so its name goes from there too, unless some content still uses it.
+        /// </summary>
+        private bool Forget(List<int> live, ICollection<KeyValuePair<string, int>> taken)
+        {
+            HashSet<int> there = new HashSet<int>(live);
+            HashSet<string> names = new HashSet<string>(StringComparer.Ordinal);
+            foreach (KeyValuePair<string, int> t in taken)
+                if (there.Contains(t.Value)) names.Add(t.Key);
+            foreach (int num in live)
+            {
+                if (names.Count == 0) return false;
+                PdfStream s = Obj(num) as PdfStream;
+                if (s == null || !MayBeContent(s)) continue;
+                try
+                {
+                    Keep(names, doc.Decode(s));
+                }
+                catch (PdfException)
+                {
+                    // Who knows what it mentions.
+                    return false;
+                }
+            }
+            HashSet<KeyValuePair<string, int>> gone = new HashSet<KeyValuePair<string, int>>();
+            foreach (KeyValuePair<string, int> t in taken)
+                if (names.Contains(t.Key)) gone.Add(t);
+            bool any = false;
+            foreach (int num in live)
+            {
+                PdfObj old = Obj(num), o = Without(old, gone, 0);
+                if (o == old) continue;
+                replaced[num] = o;
+                any = true;
+            }
+            return any;
+        }
+
+        private bool MayBeContent(PdfStream s)
+        {
+            string type = doc.GetName(s.Dict, "Type"), kind = doc.GetName(s.Dict, "Subtype");
+            return kind != "Image" && type != "Metadata" && type != "EmbeddedFile" && !s.Dict.Has("Length1") && kind != "Type1C" && kind != "CIDFontType0C" && kind != "OpenType";
+        }
+
+        /// <summary>Takes away the names that a content mentions.</summary>
+        private static void Keep(HashSet<string> names, byte[] content)
+        {
+            for (int i = 0; i < content.Length; i++)
+            {
+                if (content[i] != '/') continue;
+                PdfLexer lx = new PdfLexer(content, i, content.Length);
+                lx.Next();
+                names.Remove(lx.Text);
+                i = lx.Pos - 1;
+            }
+        }
+
+        /// <summary>The same object without certain entries; the very same when it has none of them.</summary>
+        private static PdfObj Without(PdfObj o, HashSet<KeyValuePair<string, int>> gone, int depth)
+        {
+            PdfStream s = o as PdfStream;
+            PdfDict d = s != null ? s.Dict : o as PdfDict, n = null;
+            if (d == null || depth > 8) return o;
+            foreach (KeyValuePair<string, PdfObj> kv in d.Map)
+            {
+                PdfRef r = kv.Value as PdfRef;
+                PdfObj v = r == null ? Without(kv.Value, gone, depth + 1) : gone.Contains(new KeyValuePair<string, int>(kv.Key, r.Num)) ? null : r;
+                if (v != kv.Value) (n = n ?? d.Clone())[kv.Key] = v;
+            }
+            return n == null ? o : s == null ? (PdfObj)n : new PdfStream(n, s.Buf, s.Off, s.Len, s.CryptNum, s.CryptGen) { Plain = s.Plain };
         }
 
         private static bool IsContainer(PdfObj o) { return o is PdfRef || o is PdfDict || o is PdfArray || o is PdfStream; }
@@ -425,24 +500,41 @@ namespace SuaPdf.Core
                 p["Annots"] = copy;
             }
 
-            PdfDict root = new PdfDict().With("Type", new PdfName("Catalog")).With("Pages", new PdfRef(-2, 0));
+            PdfDict root = new PdfDict();
             // Layer visibility is decided by the catalog.
             if (doc.Root["OCProperties"] != null) root["OCProperties"] = doc.Root["OCProperties"];
+            WriteSmall(root, p, content == null ? new PdfObj[0] : new PdfObj[] { new PdfStream(new PdfDict(), content) });
+        }
+
+        /// <summary>A small file that shows nothing but a picture, one point for every pixel.</summary>
+        /// <param name="mask">Where it is transparent, unless the picture says so itself.</param>
+        internal static byte[] BuildPicture(PdfDocument doc, PdfStream picture, int width, int height, PdfStream mask = null)
+        {
+            if (mask != null) picture = new PdfStream(picture.Dict.Clone().With("SMask", new PdfRef(-6, 0)), picture.Buf, picture.Off, picture.Len, picture.CryptNum, picture.CryptGen);
+            PdfDict page = new PdfDict().With("Type", new PdfName("Page")).With("Parent", new PdfRef(-2, 0)).With("MediaBox", PdfArray.Of(0, 0, width, height)).With("Contents", new PdfRef(-4, 0))
+                .With("Resources", new PdfDict().With("XObject", new PdfDict().With("I", new PdfRef(-5, 0))));
+            byte[] show = new ByteWriter().Raw("q ").Mat(new Matrix(width, 0, 0, height, 0, 0)).Raw(" cm /I Do Q").ToArray();
+            MemoryStream ms = new MemoryStream(picture.Len + 4096);
+            new PdfWriter(doc, ms).WriteSmall(new PdfDict(), page, mask == null ? new PdfObj[] { new PdfStream(new PdfDict(), show), picture } : new PdfObj[] { new PdfStream(new PdfDict(), show), picture, mask });
+            return ms.ToArray();
+        }
+
+        /// <param name="more">What the page refers to as -4, -5 and so on.</param>
+        private void WriteSmall(PdfDict root, PdfDict page, params PdfObj[] more)
+        {
+            root.With("Type", new PdfName("Catalog")).With("Pages", new PdfRef(-2, 0));
             PdfDict pages = new PdfDict().With("Type", new PdfName("Pages")).With("Count", new PdfNum(1)).With("Kids", new PdfArray(new PdfObj[] { new PdfRef(-3, 0) }));
 
             // Renumber compactly: -1 catalog, -2 page tree, -3 page, the rest in discovery order.
             Dictionary<int, int> map = new Dictionary<int, int>();
-            map[-1] = 1;
-            map[-2] = 2;
-            map[-3] = 3;
             Queue<KeyValuePair<int, PdfObj>> todo = new Queue<KeyValuePair<int, PdfObj>>();
-            todo.Enqueue(new KeyValuePair<int, PdfObj>(1, root));
-            todo.Enqueue(new KeyValuePair<int, PdfObj>(2, pages));
-            todo.Enqueue(new KeyValuePair<int, PdfObj>(3, p));
-            if (content != null)
+            List<PdfObj> first = new List<PdfObj> { root, pages, page };
+            first.AddRange(more);
+            foreach (PdfObj o in first)
             {
-                map[-4] = 4;
-                todo.Enqueue(new KeyValuePair<int, PdfObj>(4, new PdfStream(new PdfDict(), content)));
+                int n = map.Count + 1;
+                map[-n] = n;
+                todo.Enqueue(new KeyValuePair<int, PdfObj>(n, o));
             }
             w.Raw("%PDF-1.7\n");
             while (todo.Count > 0)

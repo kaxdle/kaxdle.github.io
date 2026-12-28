@@ -16,6 +16,9 @@ namespace SuaPdf.Core
             public string Label;
             public ChangeSet Changes;
             public int[] Pages;
+
+            /// <summary>See <see cref="EditResult.Taken"/>.</summary>
+            public List<KeyValuePair<string, int>> Taken;
         }
 
         private const int KeptModels = 8;
@@ -34,6 +37,7 @@ namespace SuaPdf.Core
         private PageModel before;
 
         public readonly PdfDocument Doc;
+        public readonly Pictures Pictures;
 
         /// <summary>File the document came from or was last saved to.</summary>
         public string Path { get; private set; }
@@ -45,6 +49,7 @@ namespace SuaPdf.Core
             this.password = password;
             this.fonts = fonts;
             embedded = new EmbeddedFonts(Doc);
+            Pictures = new Pictures(Doc);
             models = new PageModel[Doc.Pages.Count];
             versions = new int[Doc.Pages.Count];
         }
@@ -72,6 +77,16 @@ namespace SuaPdf.Core
                     }
                 }
                 return m;
+            }
+        }
+
+        /// <summary>Lets go of what can be worked out again, for as long as nobody looks at the document.</summary>
+        public void Rest()
+        {
+            lock (sync)
+            {
+                Array.Clear(models, 0, models.Length);
+                recent.Clear();
             }
         }
 
@@ -144,7 +159,7 @@ namespace SuaPdf.Core
                 Drop();
                 int page = m.Page.Index;
                 if (m.Version != versions[page]) throw new InvalidOperationException("Trang đã thay đổi, hãy chọn lại.");
-                PageEditor e = new PageEditor(m, fonts, embedded);
+                PageEditor e = new PageEditor(m, fonts, embedded, Pictures);
                 edit(e);
                 EditResult r = e.Apply();
                 if (r.Changes.IsEmpty) return r;
@@ -162,7 +177,7 @@ namespace SuaPdf.Core
             lock (sync)
             {
                 if (pending == null) return;
-                Push(label, pending.Changes, new[] { pendingPage });
+                Push(label, pending.Changes, new[] { pendingPage }, pending.Taken);
                 pending = null;
                 before = null;
             }
@@ -202,6 +217,7 @@ namespace SuaPdf.Core
             lock (sync)
             {
                 List<int> pages = new List<int>();
+                List<KeyValuePair<string, int>> taken = new List<KeyValuePair<string, int>>();
                 ChangeSet all;
                 Doc.Begin();
                 try
@@ -214,10 +230,12 @@ namespace SuaPdf.Core
                             return -1;
                         }
                         PageModel m = models[i] ?? Parse(i);
-                        PageEditor e = new PageEditor(m, fonts, embedded);
+                        PageEditor e = new PageEditor(m, fonts, embedded, Pictures);
                         if (!edit(i, m, e)) continue;
-                        foreach (string n in e.Apply().Notes)
+                        EditResult r = e.Apply();
+                        foreach (string n in r.Notes)
                             if (!notes.Contains(n)) notes.Add(n);
+                        taken.AddRange(r.Taken);
                         pages.Add(i);
                     }
                     all = Doc.Commit();
@@ -229,16 +247,16 @@ namespace SuaPdf.Core
                 }
                 if (pages.Count == 0) return 0;
                 Touch(pages.ToArray());
-                Push(label, all, pages.ToArray());
+                Push(label, all, pages.ToArray(), taken);
                 return pages.Count;
             }
         }
 
-        private void Push(string label, ChangeSet changes, int[] pages)
+        private void Push(string label, ChangeSet changes, int[] pages, List<KeyValuePair<string, int>> taken)
         {
             steps.RemoveRange(position, steps.Count - position);
             if (saved > position) saved = -1;
-            steps.Add(new Step { Label = label, Changes = changes, Pages = pages });
+            steps.Add(new Step { Label = label, Changes = changes, Pages = pages, Taken = taken });
             position++;
         }
 
@@ -285,12 +303,14 @@ namespace SuaPdf.Core
             {
                 Keep("Sửa chữ");
                 path = System.IO.Path.GetFullPath(path);
+                HashSet<KeyValuePair<string, int>> taken = new HashSet<KeyValuePair<string, int>>();
+                for (int i = 0; i < position; i++) taken.UnionWith(steps[i].Taken);
                 string temp = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(path), "~suapdf" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".tmp");
                 try
                 {
                     using (FileStream s = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                     {
-                        PdfWriter.Save(Doc, s);
+                        PdfWriter.Save(Doc, s, taken);
                         s.Flush(true);
                     }
                     Verify(temp);

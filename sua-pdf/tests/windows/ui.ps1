@@ -159,6 +159,13 @@ public static class Ui
         Click(r.X + x, r.Y + y);
     }
 
+    /// <summary>Drags along the part with this name, between two places given in parts of its width.</summary>
+    public static void Slide(string text, double from, double to)
+    {
+        Rectangle r = Find(text);
+        Drag(r.X + (int)(r.Width * from), r.Y + r.Height / 2, r.X + (int)(r.Width * to), r.Y + r.Height / 2);
+    }
+
     static Rectangle Find(string text)
     {
         long ms;
@@ -234,6 +241,15 @@ public static class Ui
         Thread.Sleep(500);
     }
 
+    public static void MiddleClick(int x, int y)
+    {
+        Move(x, y);
+        Mouse(32, 0);
+        Thread.Sleep(40);
+        Mouse(64, 0);
+        Thread.Sleep(500);
+    }
+
     public static void Wheel(int x, int y, int by)
     {
         Move(x, y);
@@ -293,6 +309,11 @@ public static class Ui
         Thread.Sleep(400);
     }
 
+    /// <summary>Keeps a key down until it is released.</summary>
+    public static void Hold(int key) { Key((ushort)key, 0, 0); Thread.Sleep(100); }
+
+    public static void Release(int key) { Key((ushort)key, 0, 2); Thread.Sleep(100); }
+
     /// <summary>Pushes the program aside and puts a folder window next to it, so that both can be seen.</summary>
     public static void Beside(IntPtr folder)
     {
@@ -301,6 +322,18 @@ public static class Ui
         SetWindowPos(Window, new IntPtr(-2), 500 - (a.R - a.L), 0, 0, 0, 0x11);
         SetWindowPos(folder, new IntPtr(-1), 500, 40, 510, 420, 0x40);
         Thread.Sleep(1000);
+    }
+
+    /// <summary>Clicks a place on the screen, wherever the program is. What comes next is not a double click.</summary>
+    public static void ClickScreen(int x, int y)
+    {
+        SetCursorPos(x, y);
+        Mouse(1, 0);
+        Thread.Sleep(200);
+        Mouse(2, 0);
+        Thread.Sleep(40);
+        Mouse(4, 0);
+        Thread.Sleep(900);
     }
 
     /// <summary>Drags what is at the first place on the screen to the second one.</summary>
@@ -346,18 +379,24 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 $CTRL = 0x11; $SHIFT = 0x10; $ALT = 0x12; $ENTER = 0x0D; $ESC = 0x1B; $END = 0x23; $DOWN = 0x28; $TAB = 0x09
 $n = 0; $p = $null; $file = ''; $failed = 0; $pageWidth = 595.3; $pageHeight = 841.9; $zoom = 1; $tall = 725
 
-function Start-App([string]$sample, [string]$as, [double]$width = 420, [double]$height = 595, [string]$program = $Exe, [string]$folder = $Out) {
+function Start-Copy([string[]]$files, [string]$program = $Exe) {
+    # Not through the shell, which would first ask about files from the internet.
+    $start = New-Object Diagnostics.ProcessStartInfo (Resolve-Path $program).Path, (@($files | Where-Object { $_ } | ForEach-Object { "`"$_`"" }) -join ' ')
+    $start.UseShellExecute = $false
+    [Diagnostics.Process]::Start($start)
+}
+function Wait-Window {
+    for ($i = 0; $i -lt 600 -and $p.MainWindowHandle -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 100; $p.Refresh() }
+}
+function Start-App([string]$sample, [string]$as, [double]$width = 420, [double]$height = 595, [string]$program = $Exe, [string]$folder = $Out, [string[]]$more = @()) {
     $script:file = ''; $script:pageWidth = $width; $script:pageHeight = $height
     if ($sample) {
         $script:file = Join-Path (Resolve-Path $folder).Path $as
         Copy-Item $(if ([IO.Path]::IsPathRooted($sample)) { $sample } else { Join-Path $Samples $sample }) $script:file -Force
     }
     $clock = [Diagnostics.Stopwatch]::StartNew()
-    # Not through the shell, which would first ask about files from the internet.
-    $start = New-Object Diagnostics.ProcessStartInfo (Resolve-Path $program).Path, $(if ($file) { "`"$file`"" } else { '' })
-    $start.UseShellExecute = $false
-    $script:p = [Diagnostics.Process]::Start($start)
-    for ($i = 0; $i -lt 600 -and $p.MainWindowHandle -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 100; $p.Refresh() }
+    $script:p = Start-Copy (@($file) + $more) $program
+    Wait-Window
     $ready = $clock.ElapsedMilliseconds
     Start-Sleep -Milliseconds 1200
     $size = [Ui]::Arrange($p.MainWindowHandle, 1008 * $zoom, $tall * $zoom)
@@ -365,14 +404,15 @@ function Start-App([string]$sample, [string]$as, [double]$width = 420, [double]$
     "{0}: window after {1} ms, client {2}, title '{3}', {4:N0} MB" -f $as, $ready, $size, $p.MainWindowTitle, ($p.WorkingSet64 / 1MB)
 }
 # Places on the page are given in points from its lower left corner, as in the file; the page fills the width.
+# Above it there are the buttons and the names of the open files.
 function At([double]$x, [double]$y) {
     $k = 671 * $zoom / $pageWidth
-    [int](14 * $zoom + $x * $k), [int](60 * $zoom + ($pageHeight - $y) * $k)
+    [int](14 * $zoom + $x * $k), [int](93 * $zoom + ($pageHeight - $y) * $k)
 }
 function Click-Page([double]$x, [double]$y) {
     $a = At $x $y
     # Below the window there is the taskbar of Windows with its search box.
-    if ($a[0] -lt 14 * $zoom -or $a[0] -gt 685 * $zoom -or $a[1] -lt 50 * $zoom -or $a[1] -gt ($tall - 35) * $zoom) { throw "The point $x, $y of the page is not in sight" }
+    if ($a[0] -lt 14 * $zoom -or $a[0] -gt 685 * $zoom -or $a[1] -lt 83 * $zoom -or $a[1] -gt ($tall - 35) * $zoom) { throw "The point $x, $y of the page is not in sight" }
     [Ui]::Click($a[0], $a[1])
 }
 function Drag-Page([double]$x, [double]$y, [double]$tx, [double]$ty) { $a = At $x $y; $b = At $tx $ty; [Ui]::Drag($a[0], $a[1], $b[0], $b[1]) }
@@ -425,6 +465,28 @@ function Expect([string[]]$texts, [string]$in = $file) {
         if (($lines.Count -gt 0) -ne $gone) { "  ok, $(if ($gone) { 'gone' } else { "found $($lines.Count) times" }): $t"; $lines | ForEach-Object { "      $_" } }
         else { $script:failed++; "  WRONG in the saved file: '$t' is $(if ($gone) { 'still there' } else { 'missing' })"; $dump | Select-Object -First 60 }
     }
+}
+# Makes sure that the saved file has a picture at this place, in points, give or take one.
+function Expect-Picture([double]$x0, [double]$y0, [double]$x1, [double]$y1) {
+    $want = $x0, $y0, $x1, $y1
+    $all = @(& $Tests list $file 0 | Where-Object { $_ -match ' Image in ' })
+    foreach ($line in $all) {
+        if ($line -notmatch 'all (\S+) (\S+) (\S+) (\S+)') { continue }
+        $is = 1..4 | ForEach-Object { [double]::Parse($Matches[$_], [Globalization.CultureInfo]::InvariantCulture) }
+        if (-not (0..3 | Where-Object { [Math]::Abs($is[$_] - $want[$_]) -gt 1 })) { "  ok, a picture at $is"; return }
+    }
+    $script:failed++
+    "  WRONG in the saved file: no picture at $want"; $all
+}
+# Draws the saved page and looks at one point of it.
+function Expect-Color([double]$x, [double]$y, [int]$r, [int]$g, [int]$b) {
+    $png = Join-Path $env:TEMP 'trang.png'
+    & $Tests draw $file 0 $png | Out-Null
+    $drawn = New-Object Drawing.Bitmap $png
+    $c = $drawn.GetPixel([int]($x * $drawn.Width / $pageWidth), [int](($pageHeight - $y) * $drawn.Height / $pageHeight))
+    $drawn.Dispose()
+    if ([Math]::Abs($c.R - $r) -le 6 -and [Math]::Abs($c.G - $g) -le 6 -and [Math]::Abs($c.B - $b) -le 6) { "  ok, the colour at $x, $y is $($c.R) $($c.G) $($c.B)" }
+    else { $script:failed++; "  WRONG in the saved file: the colour at $x, $y is $($c.R) $($c.G) $($c.B) instead of $r $g $b" }
 }
 # The window in which Windows asks for a file takes its time when it is shown for the first time.
 function Wait-FileDialog {
@@ -561,9 +623,18 @@ Try-Part 'add, cover, erase' {
     # Moving something with the mouse.
     Drag-Page 130 499 180 460
     Shot 'moved'
+    # A little more, without catching on other lines. Windows must not take Alt for the way to a menu.
+    [Ui]::Hold($ALT)
+    Drag-Page 180 460 184 456
+    [Ui]::Release($ALT)
+    Click-Page 184 456
+    [Ui]::Press($END)
+    [Ui]::Type(' (dời)')
+    Shot 'moved-with-alt'
+    [Ui]::Press($ENTER)
     Save-App
     Stop-App
-    Expect 'Dòng thêm mới ở đầu trang', '7.000.000', '-Bên bán cam kết', 'Điện thoại: 0912 345 678'
+    Expect 'Dòng thêm mới ở đầu trang', '7.000.000', '-Bên bán cam kết', 'Điện thoại: 0912 345 678 (dời)'
 }
 Try-Part 'every page' {
     Start-App 'watermark-chung.pdf' 'moi-trang.pdf'
@@ -575,6 +646,10 @@ Try-Part 'every page' {
     [Ui]::Button('Sửa ở mọi trang')
     Start-Sleep -Milliseconds 900
     [Ui]::See('Đã sửa thêm 2 chỗ trên 2 trang')
+    # The keyboard belongs to the page again.
+    1..3 | ForEach-Object { [Ui]::Press(0x22) }
+    Start-Sleep -Milliseconds 300
+    Shot 'page-down'
     [Ui]::Click(775, 23)
     [Ui]::Type('3')
     [Ui]::Press($ENTER)
@@ -583,6 +658,134 @@ Try-Part 'every page' {
     Save-App
     Stop-App
     Expect 'ĐÃ DUYỆT', '-BẢN NHÁP'
+}
+# Several files in one window. Each keeps its own changes and its own steps back.
+Try-Part 'tabs' {
+    $second = Join-Path (Resolve-Path $Out).Path 'tab-hai.pdf'
+    $third = Join-Path (Resolve-Path $Out).Path 'tab-ba.pdf'
+    Copy-Item (Join-Path $Samples 'duoi-overlay.pdf') $second -Force
+    Copy-Item (Join-Path $Samples 'chu-cheo.pdf') $third -Force
+    Start-App 'hop-dong.pdf' 'tab-mot.pdf' 595.3 841.9 $Exe $Out $second, $third
+    [Ui]::See('Các file đang mở: tab-mot; tab-hai; tab-ba')
+    Click-Page 150 541
+    [Ui]::Press($END)
+    [Ui]::Type(' (tab một)')
+    [Ui]::Press($ENTER)
+    [Ui]::See('Các file đang mở: tab-mot *; tab-hai; tab-ba')
+    [Ui]::Press($CTRL, $TAB)
+    Expect-Title 'tab-hai.pdf - SuaPDF'
+    $script:pageWidth = 420; $script:pageHeight = 595
+    Click-Page 100 505
+    Retype 'Số tiền: 8.888.000 đồng'
+    # The change is not lost when another file is shown while it is being typed.
+    [Ui]::Press($CTRL, $SHIFT, $TAB)
+    Expect-Title 'tab-mot.pdf * - SuaPDF'
+    [Ui]::See('Các file đang mở: tab-mot *; tab-hai *; tab-ba')
+    # Steps back belong to the file on the screen.
+    [Ui]::Press($CTRL, 0x5A)
+    [Ui]::See('Các file đang mở: tab-mot; tab-hai *; tab-ba')
+    [Ui]::Press($CTRL, 0x59)
+    [Ui]::See('Các file đang mở: tab-mot *; tab-hai *; tab-ba')
+    Shot 'tabs'
+    [Ui]::Click(150, 62)
+    Expect-Title 'tab-hai.pdf * - SuaPDF'
+    Shot 'tab-2'
+    [Ui]::MiddleClick(240, 62)
+    [Ui]::See('Các file đang mở: tab-mot *; tab-hai *')
+    # A file that is opened in Explorer while the program runs becomes one more tab. There is no second window.
+    $fourth = Join-Path (Resolve-Path $Out).Path 'tab-bon.pdf'
+    Copy-Item (Join-Path $Samples 'chu-cheo.pdf') $fourth -Force
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $copy = Start-Copy $fourth
+    if (-not $copy.WaitForExit(20000)) { $copy.Kill(); throw 'The second copy of the program does not end' }
+    "  the second copy ended after $($clock.ElapsedMilliseconds) ms with code $($copy.ExitCode)"
+    Expect-Title 'tab-bon.pdf - SuaPDF'
+    [Ui]::See('Các file đang mở: tab-mot *; tab-hai *; tab-bon')
+    Shot 'tab-from-outside'
+    [Ui]::Press($CTRL, 0x57)
+    [Ui]::See('Các file đang mở: tab-mot *; tab-hai *')
+    [Ui]::Click(40, 62)
+    Expect-Title 'tab-mot.pdf * - SuaPDF'
+    Save-App
+    [Ui]::See('Các file đang mở: tab-mot; tab-hai *')
+    # Closing the window asks about the one that is not saved, and shows it.
+    [Ui]::Close()
+    Expect-Title 'tab-hai.pdf * - SuaPDF'
+    Shot 'tabs-close-question'
+    [Ui]::Button('Lưu')
+    [Ui]::Button('Ghi đè')
+    if (-not $p.WaitForExit(5000)) { throw 'The program does not close' }
+    "  ended with code $($p.ExitCode)"
+    Expect 'Nguyễn Văn An (tab một)'
+    Expect 'Số tiền: 8.888.000 đồng', '-9.999.000' $second
+}
+# Explorer starts the program once for each of the chosen files, all at the same time. They have to end up in one window.
+Try-Part 'opened together' {
+    $names = 'cung-mo-1', 'cung-mo-2', 'cung-mo-3', 'cung-mo-4'
+    $files = @($names | ForEach-Object { Join-Path (Resolve-Path $Out).Path "$_.pdf" })
+    foreach ($f in $files) { Copy-Item (Join-Path $Samples 'hop-dong.pdf') $f -Force }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $all = @($files | ForEach-Object { Start-Copy $_ })
+    while ($clock.ElapsedMilliseconds -lt 40000 -and @($all | Where-Object { -not $_.HasExited }).Count -gt 1) { Start-Sleep -Milliseconds 50 }
+    $left = @($all | Where-Object { -not $_.HasExited })
+    "  $($left.Count) of $($all.Count) copies are left after $($clock.ElapsedMilliseconds) ms"
+    if ($left.Count -ne 1) { $left | ForEach-Object { $_.Kill() }; throw 'There should be one window' }
+    $script:p = $left[0]; $script:file = $files[0]
+    Wait-Window
+    Start-Sleep -Milliseconds 1200
+    [Ui]::Arrange($p.MainWindowHandle, 1008, 725) | Out-Null
+    $open = [Ui]::See('Các file đang mở: ')
+    $open
+    Shot 'opened-together'
+    foreach ($name in $names) { if (-not $open.Contains($name)) { throw "$name is not open" } }
+    Stop-App
+}
+# Pictures: pulled in one direction, pulled with Shift, another one put in, colours turned.
+Try-Part 'pictures' {
+    $new = Join-Path (Resolve-Path $Out).Path 'anh-moi.png'
+    $b = New-Object Drawing.Bitmap 100, 50
+    $g = [Drawing.Graphics]::FromImage($b)
+    $g.Clear([Drawing.Color]::FromArgb(200, 40, 40))
+    $g.FillRectangle((New-Object Drawing.SolidBrush ([Drawing.Color]::FromArgb(40, 40, 200))), 50, 0, 50, 50)
+    $g.Dispose(); $b.Save($new); $b.Dispose()
+    Start-App 'anh.pdf' 'anh.pdf'
+    Click-Page 80 520
+    [Ui]::See('Thay ảnh…')
+    Shot 'picture-chosen'
+    Drag-Page 100 535 112 535
+    Shot 'picture-pulled'
+    Click-Page 280 520
+    [Ui]::Hold($SHIFT)
+    Drag-Page 300 510 308 500
+    [Ui]::Release($SHIFT)
+    Shot 'picture-pulled-with-shift'
+    Click-Page 180 535
+    [Ui]::Slide('Thanh góc màu', 0.5, 0.8)
+    Shot 'picture-slider'
+    Click-Page 60 520
+    [Ui]::Button('Thay ảnh…')
+    Wait-FileDialog
+    Shot 'picture-dialog'
+    [Ui]::Type($new)
+    [Ui]::Press($ENTER)
+    Start-Sleep -Milliseconds 1200
+    Shot 'picture-replaced'
+    [Ui]::From('Góc màu', 20, 15)
+    Retype '120'
+    [Ui]::Press($ENTER)
+    Shot 'picture-turned'
+    [Ui]::Press($CTRL, 0x5A)
+    [Ui]::Press($CTRL, 0x59)
+    $a = At 60 520; [Ui]::RightClick($a[0], $a[1])
+    Shot 'picture-menu'
+    [Ui]::Press($ESC)
+    Save-App
+    Stop-App
+    # As wide as the picture that was pulled, but not distorted, and turned from red and blue to green and red.
+    Expect-Picture 20 512 112 558
+    Expect-Picture 220 503.6 310.2 560
+    Expect-Color 40 535 40 200 40
+    Expect-Color 90 535 200 40 40
 }
 Try-Part 'password' {
     Start-App 'mahoa-aes256.pdf' 'mat-khau.pdf'
@@ -650,13 +853,14 @@ Try-Part 'printed from the browser' {
     Stop-App
     Expect 'sửa lần 3: Nguyễn Thuỵ Kỹ, Ỷ Ẵ', 'ẵẳẫỡỗỹỷỵ', 'CHƯA ĐỦ TIỀN', '-ĐÃ THANH TOÁN', 'bị khung trắng che mất nhưng sửa được'
 }
-# A file is dragged out of a real folder window.
+# Two files are dragged out of a real folder window.
 Try-Part 'drop' {
     Start-App '' 'drop'
     $from = Join-Path (Resolve-Path $Out).Path 'thu-muc-keo'
     New-Item -ItemType Directory -Force $from | Out-Null
     $script:file = Join-Path $from 'tha-file.pdf'
     Copy-Item (Join-Path $Samples 'chu-cheo.pdf') $file -Force
+    Copy-Item (Join-Path $Samples 'hop-dong.pdf') (Join-Path $from 'tha-them.pdf') -Force
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     $shell = New-Object -ComObject Shell.Application
     $shell.Open($from)
@@ -678,21 +882,27 @@ Try-Part 'drop' {
         if (-not $row) { throw 'The file is not in the folder window' }
         $r = $row.Current.BoundingRectangle
         "  the file is at $r"
+        [Ui]::ClickScreen($r.Left + 40, $r.Top + $r.Height / 2)
+        [Ui]::Press($CTRL, 0x41)
+        Start-Sleep -Milliseconds 600
         [Ui]::Bring($r.Left + 40, $r.Top + $r.Height / 2, 250, 300)
         Shot 'after-dropping' $true
     }
     finally { $explorer.Quit() }
     [Ui]::Arrange($p.MainWindowHandle, 1008, 725) | Out-Null
     $p.Refresh()
-    if ($p.MainWindowTitle -notlike 'tha-file.pdf*') { throw "The dropped file is not open; the title is '$($p.MainWindowTitle)'" }
+    if ($p.MainWindowTitle -notlike 'tha-*.pdf - *') { throw "The dropped files are not open; the title is '$($p.MainWindowTitle)'" }
     "  the title is now '$($p.MainWindowTitle)'"
+    $open = [Ui]::See('Các file đang mở: ')
+    $open
+    if (-not $open.Contains('tha-file') -or -not $open.Contains('tha-them')) { throw 'Not both of the files are open' }
     Shot 'dropped'
     Stop-App
 }
 Try-Part 'font and save as' {
     Start-App 'hop-dong.pdf' 'font.pdf' 595.3 841.9
     Click-Page 150 520
-    [Ui]::Click(830, 98)
+    [Ui]::Click(830, 131)
     Shot 'fonts'
     # Looking for a font and thinking better of it changes nothing, and neither does the wheel over the closed list.
     [Ui]::Type('geo')
@@ -700,9 +910,9 @@ Try-Part 'font and save as' {
     [Ui]::Font('Georgia')
     [Ui]::Press($ESC)
     [Ui]::Font('LiberationSerif')
-    [Ui]::Wheel(830, 98, -240)
+    [Ui]::Wheel(830, 131, -240)
     [Ui]::Font('LiberationSerif')
-    [Ui]::Click(830, 98)
+    [Ui]::Click(830, 131)
     [Ui]::Type('Arial')
     [Ui]::Press($ENTER)
     Start-Sleep -Milliseconds 300
@@ -800,6 +1010,13 @@ foreach ($percent in 125, 150) {
         Save-App
         Stop-App
         Expect 'Đã sửa chữ dưới tấm ảnh', '-Chữ nằm dưới một tấm ảnh'
+        Start-App 'anh.pdf' "phong-to-anh-$percent.pdf"
+        Click-Page 80 520
+        Drag-Page 100 535 112 535
+        Shot "enlarged-$percent-picture"
+        Save-App
+        Stop-App
+        Expect-Picture 20 510 112 560
         Start-App 'mahoa-aes256.pdf' "phong-to-mat-khau-$percent.pdf"
         [Ui]::From('Mở', 20, -28 * $zoom)
         [Ui]::Type('mo')

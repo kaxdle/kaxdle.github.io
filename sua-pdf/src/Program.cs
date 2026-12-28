@@ -10,11 +10,12 @@ namespace SuaPdf
         [STAThread]
         private static void Main(string[] args)
         {
+            if (Relay.HandOver(args)) return;
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
             Application.ThreadException += delegate(object sender, ThreadExceptionEventArgs e) { Report(e.Exception); };
-            Application.Run(new MainForm(args.Length > 0 ? args[0] : null));
+            Application.Run(new MainForm(args));
         }
 
         /// <summary>The document is still in memory, so the user gets the chance to save it under another name.</summary>

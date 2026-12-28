@@ -16,7 +16,7 @@ namespace SuaPdf.Core
         public Layer(ShapeItem shape) { Shape = shape; }
 
         public int Z { get { return Line != null ? Line.Z : Shape.Z; } }
-        public Quad Box { get { return Line != null ? Line.Box : Quad.FromRect(Shape.Body, Matrix.Identity); } }
+        public Quad Box { get { return Line != null ? Line.Box : Shape.Grip; } }
 
         /// <summary>The same thing, although the object may be another one after the page was parsed again.</summary>
         public bool Is(Layer o) { return o != null && Line == o.Line && Shape == o.Shape; }
@@ -115,13 +115,13 @@ namespace SuaPdf.Core
 
         public static Layer Moved(PageModel m, ShapeItem old, Matrix move)
         {
-            RectD at = Quad.FromRect(old.Bounds, move).Bounds;
+            RectD at = old.Grip.Transform(move).Bounds;
             ShapeItem best = null;
             double least = double.MaxValue;
             foreach (ShapeItem s in m.Shapes)
             {
                 if (s.Kind != old.Kind || s.Hidden) continue;
-                RectD b = s.Bounds;
+                RectD b = s.Grip.Bounds;
                 double d = Math.Abs(b.X0 - at.X0) + Math.Abs(b.Y0 - at.Y0) + Math.Abs(b.X1 - at.X1) + Math.Abs(b.Y1 - at.Y1) + 1e-3 * Math.Abs(s.Z - old.Z);
                 if (d >= least) continue;
                 least = d;

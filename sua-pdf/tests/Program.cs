@@ -94,6 +94,12 @@ namespace SuaPdf.Tests
                         return Bench(args[1], args.Length > 2 ? int.Parse(args[2]) : 3);
                     case "apply":
                         return Apply(args);
+                    case "list":
+                        return ShapeChecks.List(args[1], args.Length > 2 ? int.Parse(args[2]) : 0);
+                    case "pictures":
+                        return PictureChecks.Run(args[1], args.Length > 2 ? int.Parse(args[2]) : 2, args.Length > 3 ? int.Parse(args[3]) : 100);
+                    case "shape":
+                        return Shape(args);
                     case "shapes":
                         return ShapeChecks.Run(args[1], args.Length > 2 ? int.Parse(args[2]) : 2);
                     case "session":
@@ -210,6 +216,47 @@ namespace SuaPdf.Tests
             foreach (string n in r.Notes) Console.WriteLine("note: " + n);
             Console.WriteLine("found: " + r.FindLine(PageParser.Parse(d, p)));
             using (FileStream o = File.Create(args[4])) PdfWriter.Save(d, o);
+            return 0;
+        }
+
+        /// <summary>shape FILE PAGE Z[,Z...] OUT key=value ...: the same edit to some shapes, numbered as "list" shows them.</summary>
+        private static int Shape(string[] args)
+        {
+            EditSession s = new EditSession(args[1], File.ReadAllBytes(args[1]), Environment.GetEnvironmentVariable("PASSWORD"), EditChecks.Library);
+            int page = int.Parse(args[2]);
+            List<string> which = new List<string>(args[3].Split(','));
+            PageModel m = s.Model(page);
+            s.Do(m, "x", delegate(PageEditor e)
+            {
+                foreach (ShapeItem x in m.Shapes)
+                {
+                    if (!(args[3] == "pictures" ? x.Kind == ShapeKind.Image && !x.Stencil : args[3] == "all" ? x.Container.Kind == ContainerKind.Page : which.Contains(x.Z.ToString()))) continue;
+                    LineChange c = new LineChange();
+                    bool delete = false;
+                    for (int i = 5; i < args.Length; i++)
+                    {
+                        string k = args[i].Split('=')[0], v = args[i].Substring(Math.Min(args[i].Length, k.Length + 1));
+                        double[] n = v.Length == 0 || k == "picture" || k == "color" ? null : Array.ConvertAll(v.Split(','), double.Parse);
+                        Quad g = x.Grip;
+                        Matrix back;
+                        if (k == "move") c.Move = c.Move * Matrix.Translate(n[0], n[1]);
+                        if (k == "rotate") c.Move = c.Move * Matrix.RotateAt(n[0], g.Center);
+                        if (k == "stretch" && g.FromUnit.TryInvert(out back)) c.Move = back * new Matrix(n[0], 0, 0, n[1], 0, 0) * g.FromUnit * c.Move;
+                        if (k == "color") c.Color = Convert.ToInt32(v, 16);
+                        if (k == "alpha") c.Alpha = n[0];
+                        if (k == "picture") c.Picture = s.Pictures.Seen(File.ReadAllBytes(v)) ?? Render.PictureFile.Read(File.ReadAllBytes(v));
+                        if (k == "hue")
+                        {
+                            c.Picture = new Render.Recoloring(s, s.Pictures.Of(x)).Fine(n[0]);
+                            c.SamePlace = true;
+                        }
+                        delete |= k == "delete";
+                    }
+                    if (delete) e.DeleteShape(x);
+                    else e.ChangeShape(x, c);
+                }
+            });
+            s.Save(args[4]);
             return 0;
         }
 

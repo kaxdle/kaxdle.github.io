@@ -1,5 +1,5 @@
-SuaPDF - sửa chữ trong file PDF
-===============================
+SuaPDF - sửa chữ và ảnh trong file PDF
+======================================
 
 Bắt đầu
 -------
@@ -12,6 +12,16 @@ Muốn bảng này không hiện: trước khi giải nén, bấm chuột phải
 Riêng Windows 11 đang bật "Smart App Control" thì chặn hẳn mọi chương trình chưa ký số.
 Lần đầu mở có thể mất tới 10 giây vì Windows kiểm tra file mới. Các lần sau mở ngay.
 
+Mở nhiều file
+-------------
+- Mỗi file nằm ở một tab. Bấm dấu + hoặc Ctrl+O để mở thêm, chọn được nhiều file một lúc.
+  Kéo nhiều file thả vào cửa sổ cũng được.
+- Bấm vào tab hoặc Ctrl+Tab để chuyển. Mỗi tab nhớ riêng trang đang xem, độ phóng to, phần đã sửa và các bước hoàn tác.
+- Chấm cam là file có chỗ sửa chưa lưu. Đóng tab bằng dấu ×, Ctrl+W, hoặc bấm con lăn chuột vào tab.
+- Mở file từ Explorer khi SuaPDF đang chạy thì file vào thêm một tab. Muốn có cửa sổ riêng thì chạy SuaPDF.exe
+  lần nữa rồi mở file trong đó.
+- Muốn bấm đúp file PDF là mở bằng SuaPDF: bấm chuột phải vào file, chọn Open with > Choose another app, tìm SuaPDF.exe.
+
 Sửa chữ
 -------
 - Bấm vào dòng chữ, sửa trong khung nhỏ hiện ra rồi bấm Enter. Esc để bỏ, Tab sang dòng kế tiếp.
@@ -23,9 +33,20 @@ Sửa chữ
 - "Giữ nguyên" chọn mép nào đứng yên khi chữ dài ra.
   Để ở nút đầu tiên thì chương trình tự nhận ra dòng canh trái, giữa, phải hay đều hai bên.
 
+Ảnh và hình
+-----------
+- Bấm vào ảnh, khung màu, con dấu, watermark để chọn. Kéo để di chuyển, kéo nút tròn để xoay, bấm Delete để xoá.
+- Kéo cạnh để co giãn theo một chiều, kéo góc để co giãn cả hai chiều. Giữ Shift để giữ nguyên tỉ lệ.
+- "Thay ảnh…" ở bên phải đổi sang ảnh khác: JPG, PNG (kể cả nền trong suốt), BMP, GIF, TIFF.
+  Ảnh mới nằm gọn vào giữa chỗ của ảnh cũ, không bị méo. Muốn lấp đầy chỗ cũ thì kéo cạnh.
+- "Góc màu" xoay mọi màu trong ảnh theo vòng màu. Ví dụ 120° thì đỏ thành xanh lá, xanh lá thành xanh dương.
+  Đen, trắng, xám không đổi. Kéo về 0° là lấy lại màu lúc mở file.
+- Ảnh cũ được bỏ hẳn khỏi file khi lưu, trừ khi chỗ khác trong file còn dùng nó.
+- Nền hay ảnh phủ kín trang: bấm chọn trước rồi mới kéo đi được, vì kéo ngay trên đó là để chọn nhiều dòng.
+
 Lớp phủ và chữ nằm dưới
 -----------------------
-- Bấm vào hình, khung màu, con dấu, watermark để chọn. Kéo đi, làm mờ, đổi màu hoặc bấm Delete để xoá.
+- Lớp phủ chọn, kéo đi, làm mờ, đổi màu hay xoá như mọi hình khác.
 - Bấm thêm lần nữa vào cùng chỗ để chọn thứ nằm bên dưới, hoặc chọn trong danh sách lớp ở bên phải.
 - Nút "Nhìn xuyên" (Ctrl+H) làm mờ mọi lớp phủ. Chữ đang bị che hiện màu cam và sửa được ngay.
   Sửa xong chữ vẫn nằm dưới lớp phủ. Muốn hiện ra thì bấm "Đưa lên trên".
@@ -64,6 +85,7 @@ Ctrl+O mở            Ctrl+S lưu            Ctrl+Shift+S lưu thành file khá
 Ctrl+Z hoàn tác      Ctrl+Y làm lại        Delete xoá
 Ctrl+B đậm           Ctrl+I nghiêng        Ctrl+H nhìn xuyên
 Ctrl+A chọn mọi dòng trong trang           Ctrl+C chép chữ
+Ctrl+Tab sang tab kế tiếp                  Ctrl+W đóng tab
 Mũi tên nhích 1 pt, kèm Shift nhích 10 pt  Alt+mũi tên nhích khi đang gõ
 Ctrl+lăn chuột phóng to, thu nhỏ           Ctrl+0 về 100%, Ctrl+1 vừa chiều ngang
 
@@ -75,4 +97,5 @@ Giới hạn
 - Chữ đã bị biến thành nét vẽ thì bấm vào không sửa được. Hay gặp trong file thiết kế, hoặc khi in chữ đậm qua
   "Microsoft Print to PDF" bằng font không có bản đậm. Dùng "Che vùng" rồi "Viết chữ".
 - Chưa hỗ trợ gõ chữ Ả Rập, Thái, Ấn Độ và các chữ cần ghép nét.
+- Chưa đọc được ảnh WebP và HEIC. Mở ảnh bằng Paint rồi lưu thành PNG.
 - File có chữ ký số vẫn sửa được nhưng chữ ký sẽ không còn hợp lệ.

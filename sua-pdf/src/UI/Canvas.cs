@@ -21,7 +21,7 @@ namespace SuaPdf.UI
     /// <summary>Shows the pages one below the other. What the mouse does on them is up to the window.</summary>
     internal sealed class Canvas : Control
     {
-        private sealed class Sheet
+        internal sealed class Sheet
         {
             /// <summary>Size in points as displayed.</summary>
             public double W, H;
@@ -31,6 +31,25 @@ namespace SuaPdf.UI
 
             /// <summary>The part being looked at, and a small picture of everything for quick movements.</summary>
             public Shot Sharp, Rough;
+        }
+
+        /// <summary>A document that is not on the screen at the moment, the way it was left.</summary>
+        public sealed class Aside
+        {
+            internal EditSession Session;
+            internal Sheet[] Sheets;
+            internal double Zoom;
+            internal bool Fit, Through;
+
+            /// <summary>The page at the upper edge, and the place on it in parts of its size: the window may have another size later.</summary>
+            internal int Page;
+            internal double X, Y;
+
+            /// <summary>Gives the pictures back to Windows; they are drawn again when they are needed.</summary>
+            public void Forget()
+            {
+                foreach (Sheet p in Sheets) Canvas.Forget(p);
+            }
         }
 
         private const double Smallest = 0.1, Largest = 16;
@@ -88,15 +107,21 @@ namespace SuaPdf.UI
                 s.Doc.Pages[i].DisplaySize(out w, out h);
                 sheets[i] = new Sheet { W = w, H = h };
             }
-            painter = new Painter(s);
-            painter.Done += Receive;
-            painter.Failed += delegate(int page, string why)
-            {
-                Post(delegate { if (session == s && DrawFailed != null) DrawFailed(page, why); });
-            };
+            StartPainter();
             fit = true;
-            scroll = Point.Empty;
+            through = false;
             Arrange();
+        }
+
+        private void StartPainter()
+        {
+            EditSession s = session;
+            Painter p = painter = new Painter(s);
+            p.Done += delegate(Shot x) { Receive(p, x); };
+            p.Failed += delegate(int page, string why)
+            {
+                Post(delegate { if (painter == p && DrawFailed != null) DrawFailed(page, why); });
+            };
         }
 
         public void Close()
@@ -108,6 +133,33 @@ namespace SuaPdf.UI
             sheets = new Sheet[0];
             scroll = Point.Empty;
             Arrange();
+        }
+
+        /// <summary>Takes the document off the screen, but keeps what is needed to show it again at once.</summary>
+        public Aside PutAside()
+        {
+            Aside a = new Aside { Session = session, Sheets = sheets, Zoom = zoom, Fit = fit, Through = through };
+            for (int i = 0; i < sheets.Length; i++)
+                if (!InView(i)) Forget(sheets[i]);
+            a.Page = Math.Max(0, Array.FindIndex(sheets, delegate(Sheet p) { return p.At.Bottom > scroll.Y; }));
+            Rectangle r = sheets[a.Page].At;
+            a.X = (scroll.X - r.X) / (double)r.Width;
+            a.Y = (scroll.Y - r.Y) / (double)r.Height;
+            sheets = new Sheet[0];
+            Close();
+            return a;
+        }
+
+        public void TakeBack(Aside a)
+        {
+            Close();
+            session = a.Session;
+            sheets = a.Sheets;
+            zoom = a.Zoom;
+            fit = a.Fit;
+            through = a.Through;
+            StartPainter();
+            Arrange(a);
         }
 
         private static void Forget(Sheet p)
@@ -129,9 +181,8 @@ namespace SuaPdf.UI
             }
         }
 
-        private void Receive(Shot s)
+        private void Receive(Painter from, Shot s)
         {
-            Painter from = painter;
             if (!IsHandleCreated || IsDisposed)
             {
                 s.Dispose();
@@ -139,7 +190,7 @@ namespace SuaPdf.UI
             }
             Post(delegate
             {
-                if (from != painter || painter == null || s.View.Page >= sheets.Length)
+                if (from != painter || s.View.Page >= sheets.Length)
                 {
                     s.Dispose();
                     return;
@@ -197,7 +248,8 @@ namespace SuaPdf.UI
             get { return new Rectangle(0, 0, Math.Max(1, Width - (down.Visible ? down.Width : 0)), Math.Max(1, Height - (across.Visible ? across.Height : 0))); }
         }
 
-        private void Arrange()
+        /// <param name="at">Where to go; null stays at the same place.</param>
+        private void Arrange(Aside at = null)
         {
             if (sheets.Length > 0 && fit)
             {
@@ -223,7 +275,9 @@ namespace SuaPdf.UI
             Rectangle port = Port;
             int room = Math.Max(desk.Width, port.Width);
             foreach (Sheet p in sheets) p.At.X = (room - p.At.Width) / 2;
-            ScrollTo(scroll.X, scroll.Y);
+            Rectangle r = at == null ? Rectangle.Empty : sheets[at.Page].At;
+            if (at == null) ScrollTo(scroll.X, scroll.Y);
+            else ScrollTo((int)Math.Round(r.X + at.X * r.Width), (int)Math.Round(r.Y + at.Y * r.Height));
             Invalidate();
             Ask();
             if (ViewChanged != null) ViewChanged();

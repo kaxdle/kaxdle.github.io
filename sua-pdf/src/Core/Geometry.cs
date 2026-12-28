@@ -132,6 +132,12 @@ namespace SuaPdf.Core
 
         public PointD Center { get { return (P0 + P1 + P2 + P3) * 0.25; } }
 
+        /// <summary>From the unit square to the four sides.</summary>
+        public Matrix FromUnit { get { return new Matrix(P1.X - P0.X, P1.Y - P0.Y, P3.X - P0.X, P3.Y - P0.Y, P0.X, P0.Y); } }
+
+        /// <summary>Its sides run along the axes.</summary>
+        public bool IsUpright { get { return FromUnit.IsUpright; } }
+
         public PointD this[int i]
         {
             get { return i == 0 ? P0 : i == 1 ? P1 : i == 2 ? P2 : P3; }
@@ -140,6 +146,17 @@ namespace SuaPdf.Core
         public Quad Transform(Matrix m)
         {
             return new Quad(m.Apply(P0), m.Apply(P1), m.Apply(P2), m.Apply(P3));
+        }
+
+        /// <summary>Every side moved outwards by the same distance. A line gets a width that way.</summary>
+        public Quad Grow(double by)
+        {
+            PointD u = P1 - P0, v = P3 - P0;
+            double lu = u.Length, lv = v.Length;
+            u = lu < 1e-6 ? new PointD(by, 0) : u * (by / lu);
+            v = lv < 1e-6 ? new PointD(-u.Y, u.X) : v * (by / lv);
+            if (lu < 1e-6 && lv >= 1e-6) u = new PointD(v.Y, -v.X);
+            return new Quad(P0 - u - v, P1 + u - v, P2 + u + v, P3 - u + v);
         }
 
         public bool Contains(PointD p)
@@ -181,9 +198,11 @@ namespace SuaPdf.Core
             return Translate(-c.X, -c.Y) * new Matrix(cos, sin, -sin, cos, 0, 0) * Translate(c.X, c.Y);
         }
 
-        public static Matrix ScaleAt(double k, PointD c)
+        public static Matrix ScaleAt(double k, PointD c) { return ScaleAt(k, k, c); }
+
+        public static Matrix ScaleAt(double x, double y, PointD c)
         {
-            return new Matrix(k, 0, 0, k, c.X * (1 - k), c.Y * (1 - k));
+            return new Matrix(x, 0, 0, y, c.X * (1 - x), c.Y * (1 - y));
         }
 
         public static Matrix operator *(Matrix m, Matrix n)
@@ -212,6 +231,24 @@ namespace SuaPdf.Core
             }
             inv = new Matrix(D / det, -B / det, -C / det, A / det, (C * F - D * E) / det, (B * E - A * F) / det);
             return true;
+        }
+
+        /// <summary>What was upright stays so, apart from quarter turns.</summary>
+        public bool IsUpright
+        {
+            get
+            {
+                const double Hardly = 2e-3;
+                return (Math.Abs(B) <= Hardly * Math.Abs(A) && Math.Abs(C) <= Hardly * Math.Abs(D)) || (Math.Abs(A) <= Hardly * Math.Abs(B) && Math.Abs(D) <= Hardly * Math.Abs(C));
+            }
+        }
+
+        /// <summary>The largest and the smallest factor by which it changes lengths.</summary>
+        public void Factors(out double most, out double least)
+        {
+            double e = (A + D) / 2, f = (A - D) / 2, g = (B + C) / 2, h = (B - C) / 2, q = Math.Sqrt(e * e + h * h), r = Math.Sqrt(f * f + g * g);
+            most = q + r;
+            least = Math.Abs(q - r);
         }
 
         public bool IsIdentity

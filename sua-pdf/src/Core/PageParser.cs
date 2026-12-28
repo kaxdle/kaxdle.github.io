@@ -770,7 +770,7 @@ namespace SuaPdf.Core
                     RectD r = pathBox.IsEmpty ? new RectD(0, 0, 0, 0) : pathBox;
                     Edit().Clip = gs.Clip.Intersect(r);
                     gs.OwnClip = gs.OwnClip.Intersect(r);
-                    gs.Clips = new ClipChain(pathStart < 0 ? e : pathStart, PdfLexer.KeywordStart(data, e), gs.Ctm, gs.Clips);
+                    gs.Clips = new ClipChain(pathStart < 0 ? e : pathStart, PdfLexer.KeywordStart(data, e), gs.Ctm, gs.Clips, IsBox());
                 }
                 clipRule = 0;
                 pts.Clear();
@@ -778,6 +778,18 @@ namespace SuaPdf.Core
                 pathBox = RectD.Empty;
                 pathStart = -1;
                 simpleRect = mixed = false;
+            }
+
+            /// <summary>The path is one upright box, or nothing at all.</summary>
+            private bool IsBox()
+            {
+                if (subs.Count > 1 || pts.Count > 5) return false;
+                for (int i = 0; i < pts.Count; i++)
+                {
+                    PointD d = pts[(i + 1) % pts.Count] - pts[i];
+                    if (Math.Abs(d.X) > 0.01 && Math.Abs(d.Y) > 0.01) return false;
+                }
+                return true;
             }
 
             private void Add(ShapeItem it, int s, int e)
@@ -803,6 +815,12 @@ namespace SuaPdf.Core
                 if (name == null) return;
                 PdfDict all = doc.GetDict(c.Resources, "XObject");
                 if (all == null) return;
+                for (Container k = c; k != null; k = k.Borrows ? k.Parent : null)
+                {
+                    int n;
+                    k.Uses.TryGetValue(name.Value, out n);
+                    k.Uses[name.Value] = n + 1;
+                }
                 PdfObj raw = all[name.Value];
                 PdfStream x = doc.Resolve(raw) as PdfStream;
                 if (x == null) return;
@@ -820,7 +838,11 @@ namespace SuaPdf.Core
                         Quad = Quad.FromRect(new RectD(0, 0, 1, 1), gs.Ctm),
                         Opaque = solid && gs.OpaqueFill,
                         PixelWidth = doc.GetInt(x.Dict, "Width", 0),
-                        PixelHeight = doc.GetInt(x.Dict, "Height", 0)
+                        PixelHeight = doc.GetInt(x.Dict, "Height", 0),
+                        Image = x,
+                        Name = name.Value,
+                        Ref = raw,
+                        Stencil = mask != null && mask.Value
                     }, s, e);
                 }
                 if (off) hiddenHere--;
@@ -868,7 +890,7 @@ namespace SuaPdf.Core
                         g.FillAlpha = g.StrokeAlpha = 1;
                         g.Blend = g.SoftMask = false;
                     }
-                    Add(new ShapeItem { Kind = ShapeKind.Form, Quad = q, Content = f }, s, e);
+                    Add(new ShapeItem { Kind = ShapeKind.Form, Quad = q, Content = f, Name = name, Ref = r }, s, e);
                     try
                     {
                         f.Data = doc.Decode(x);
@@ -917,6 +939,8 @@ namespace SuaPdf.Core
                 }
                 if (end < 0) end = FindEI(p, false);
                 lx.Pos = end;
+                int stop = end >= p + 2 && data[end - 1] == 'I' && data[end - 2] == 'E' ? end - 2 : end;
+                if (stop > p && PdfLexer.IsWhite(data[stop - 1])) stop--;
                 Add(new ShapeItem
                 {
                     Kind = ShapeKind.Image,
@@ -924,7 +948,10 @@ namespace SuaPdf.Core
                     Quad = Quad.FromRect(new RectD(0, 0, 1, 1), gs.Ctm),
                     Opaque = !isMask && gs.OpaqueFill,
                     PixelWidth = w,
-                    PixelHeight = h
+                    PixelHeight = h,
+                    Image = new PdfStream(d, data, p, stop - p, 0, 0),
+                    Inline = true,
+                    Stencil = isMask
                 }, s, end);
             }
 

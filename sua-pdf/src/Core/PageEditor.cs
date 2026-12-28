@@ -39,11 +39,31 @@ namespace SuaPdf.Core
             return best;
         }
 
-        private bool InRange(LineGlyph g)
+        /// <summary>Forms that were made only to hold what was changed.</summary>
+        internal int Wraps;
+
+        /// <summary>Pictures and forms that the page does not show any more: the names that they had, and their numbers in the file.</summary>
+        internal readonly List<KeyValuePair<string, int>> Taken = new List<KeyValuePair<string, int>>();
+
+        /// <summary>Finds the changed shape again; null when nothing is left of it, or when it is an annotation.</summary>
+        public ShapeItem FindShape(PageModel m)
         {
-            foreach (Range r in ranges)
-                if (g.Op.Start >= r.From && g.Op.Start < r.To && g.Op.Container.Path == r.Path) return true;
-            return false;
+            // Whatever holds other things comes before them.
+            int skip = Wraps;
+            return ranges.Count == 0 ? null : m.Shapes.Find(delegate(ShapeItem s) { return InRange(s) && skip-- <= 0; });
+        }
+
+        private bool InRange(LineGlyph g) { return InRange(g.Op); }
+
+        private bool InRange(PageItem it)
+        {
+            int at = it.Start;
+            for (Container c = it.Container; ; at = c.DoStart, c = c.Parent)
+            {
+                foreach (Range r in ranges)
+                    if (at >= r.From && at < r.To && c.Path == r.Path) return true;
+                if (c.Kind != ContainerKind.Form) return false;
+            }
         }
     }
 
@@ -54,8 +74,11 @@ namespace SuaPdf.Core
     /// </summary>
     public sealed class PageEditor
     {
-        /// <summary>How far, in points, something may stick out of a clip before that counts as cut off.</summary>
-        private const double Slack = 0.75;
+        /// <summary>
+        /// How far, in points, something may stick out of a clip before that counts as cut off. The place that letters take is
+        /// only roughly known, but the line around a frame is easily lost.
+        /// </summary>
+        private const double Slack = 0.75, Fine = 0.05;
 
         private struct Splice
         {
@@ -77,8 +100,9 @@ namespace SuaPdf.Core
             /// <summary>Paint text that normally leaves no mark, such as the words behind a scan.</summary>
             public bool Reveal;
 
-            /// <summary>Where the whole line was and will be. Its operators stay or leave a clip together.</summary>
+            /// <summary>Where the whole line was and will be, and the first of its operators to be painted. They stay or leave a clip together.</summary>
             public RectD Before = RectD.Empty, After = RectD.Empty;
+            public int Z = int.MaxValue;
         }
 
         private struct Show
@@ -113,14 +137,43 @@ namespace SuaPdf.Core
             public PdfDict Resources;
             public RectD? Box;
 
-            /// <summary>The box grew for one item only; everything else stays cropped as it was.</summary>
+            /// <summary>The box grew for something at the end only; everything else stays cropped as it was.</summary>
             public bool KeepCrop;
+
+            /// <summary>The box grew for something that stays in its place, which the old crop would cut off.</summary>
+            public bool Grown;
+
+            /// <summary>Like the tail, but for what the surroundings of the form would cut off; it goes into a form of its own.</summary>
+            public readonly ByteWriter Away = new ByteWriter();
+            public RectD AwayArea = RectD.Empty;
+            public bool MarkAway;
+
+            /// <summary>Forms that need the resources of this content.</summary>
+            public readonly List<PdfStream> Lent = new List<PdfStream>();
+
+            /// <summary>Pictures and forms that were taken out, by name, and all names that the new content needs.</summary>
+            public readonly Dictionary<string, int> Gone = new Dictionary<string, int>(StringComparer.Ordinal);
+            public readonly HashSet<string> Needed = new HashSet<string>(StringComparer.Ordinal);
+        }
+
+        /// <summary>Where something goes that would be cut off in its old place.</summary>
+        private sealed class Spot
+        {
+            public Draft Into;
+            public Matrix Ctm;
+
+            /// <summary>Behind this q/Q pair; null for the end of the content.</summary>
+            public SaveFrame After;
+
+            /// <summary>Out of the form altogether.</summary>
+            public bool Out;
         }
 
         private readonly PdfDocument doc;
         private readonly PageModel model;
         private readonly FontLibrary library;
         private readonly EmbeddedFonts embedded;
+        private readonly Pictures pictures;
         private readonly Dictionary<Container, Draft> drafts = new Dictionary<Container, Draft>();
         private readonly Dictionary<TextOp, Plan> plans = new Dictionary<TextOp, Plan>();
         private readonly List<TextOp> planOrder = new List<TextOp>();
@@ -133,11 +186,12 @@ namespace SuaPdf.Core
         private readonly EditResult result = new EditResult();
         private PdfDict pageDict;
 
-        public PageEditor(PageModel model, FontLibrary library, EmbeddedFonts embedded)
+        public PageEditor(PageModel model, FontLibrary library, EmbeddedFonts embedded, Pictures pictures = null)
         {
             this.model = model;
             this.library = library;
             this.embedded = embedded;
+            this.pictures = pictures;
             doc = model.Doc;
         }
 
@@ -310,8 +364,14 @@ namespace SuaPdf.Core
 
         public void DeleteShape(ShapeItem s)
         {
-            if (s.Kind == ShapeKind.Annotation) removedAnnotations.Add(s.Content.AnnotIndex);
-            else Cut(DraftFor(s.Container), s.Start, s.End, Remainder(s), false);
+            if (s.Kind == ShapeKind.Annotation)
+            {
+                removedAnnotations.Add(s.Content.AnnotIndex);
+                return;
+            }
+            Draft d = DraftFor(s.Container);
+            TakeOut(d, s.Name);
+            Cut(d, s.Start, s.End, Remainder(s), false);
         }
 
         /// <summary>What has to stay when a shape is taken away: its path may also be the clip for what follows.</summary>
@@ -322,86 +382,183 @@ namespace SuaPdf.Core
             return new ByteWriter().Bytes(data, s.Start, PdfLexer.KeywordStart(data, s.End) - s.Start).Raw(" n").ToArray();
         }
 
+        private static readonly string[] PathOps = { "m", "l", "c", "v", "y", "h", "re" };
+        private static readonly int[] PathNumbers = { 2, 2, 6, 4, 4, 0, 4 };
+
         /// <summary>The operators that build and paint a path, without anything that was mixed in.</summary>
-        private static byte[] PathOnly(ShapeItem s)
+        /// <param name="turn">Changes the points of the path itself.</param>
+        private static byte[] PathOnly(ShapeItem s, Matrix turn)
         {
             byte[] data = s.Container.Data;
             int paint = PdfLexer.KeywordStart(data, s.End), from = s.Start;
+            bool same = turn.IsIdentity;
             ByteWriter w = new ByteWriter();
+            List<double> n = new List<double>();
             PdfLexer lx = new PdfLexer(data, s.Start, paint);
             while (lx.Next() != Tok.Eof)
             {
+                if (lx.Type == Tok.Num) n.Add(lx.Num);
                 if (lx.Type != Tok.Keyword) continue;
-                foreach (string op in new[] { "m", "l", "c", "v", "y", "h", "re" })
-                    if (lx.IsKeyword(op)) w.Bytes(data, from, lx.Pos - from).Byte(' ');
+                int op = Array.FindIndex(PathOps, lx.IsKeyword);
+                if (op >= 0 && same) w.Bytes(data, from, lx.Pos - from).Byte(' ');
+                else if (op >= 0) Point(w, turn, op, n);
                 from = lx.Pos;
+                n.Clear();
             }
             return w.Bytes(data, paint, s.End - paint).ToArray();
         }
 
-        /// <summary>Moves, recolours (0xRRGGBB, -1 keeps) or fades (0..1, -1 keeps) an overlay object.</summary>
-        public void ChangeShape(ShapeItem s, Matrix move, int color, double alpha)
+        private static void Point(ByteWriter w, Matrix m, int op, List<double> n)
+        {
+            // Missing numbers count as zero, as everywhere.
+            int count = PathNumbers[op];
+            n.InsertRange(0, new double[Math.Max(0, count - n.Count)]);
+            n.RemoveRange(0, n.Count - count);
+            if (PathOps[op] == "re")
+            {
+                double x = n[0], y = n[1], wide = n[2], high = n[3];
+                PointD[] p = { m.Apply(x, y), m.Apply(x + wide, y), m.Apply(x + wide, y + high), m.Apply(x, y + high) };
+                if (m.B == 0 && m.C == 0) w.Num(p[0].X).Byte(' ').Num(p[0].Y).Byte(' ').Num(p[2].X - p[0].X).Byte(' ').Num(p[2].Y - p[0].Y).Raw(" re ");
+                else
+                {
+                    for (int i = 0; i < 4; i++) w.Num(p[i].X).Byte(' ').Num(p[i].Y).Raw(i == 0 ? " m " : " l ");
+                    w.Raw("h ");
+                }
+                return;
+            }
+            for (int i = 0; i < count; i += 2)
+            {
+                PointD p = m.Apply(n[i], n[i + 1]);
+                w.Num(p.X).Byte(' ').Num(p.Y).Byte(' ');
+            }
+            w.Raw(PathOps[op]).Byte(' ');
+        }
+
+        /// <summary>
+        /// How much thicker a line becomes when its shape is stretched. Everything grows together when the whole shape does;
+        /// a frame that only becomes wider keeps its line as it is, and so does a rule that only becomes longer.
+        /// </summary>
+        internal static double Thicker(ShapeItem s, Matrix move)
+        {
+            double most, least;
+            PointD along;
+            if (s.IsStraight(out along))
+            {
+                PointD across = move.ApplyVector(-along.Y, along.X);
+                along = move.ApplyVector(along.X, along.Y);
+                if (Math.Abs(across.Dot(along)) <= 1e-6 * across.Length * along.Length) return across.Length;
+            }
+            move.Factors(out most, out least);
+            return least > 1 ? least : most < 1 ? most : 1;
+        }
+
+        private static bool IsUneven(Matrix move)
+        {
+            double most, least;
+            move.Factors(out most, out least);
+            return most - least > 1e-6 * most && least > 1e-6;
+        }
+
+        /// <summary>Moves, stretches, recolours or fades something that is not text, or puts another picture in its place.</summary>
+        public void ChangeShape(ShapeItem s, LineChange change)
         {
             if (s.Kind == ShapeKind.Annotation)
             {
-                MoveAnnotation(s.Content.AnnotIndex, move);
+                MoveAnnotation(s.Content.AnnotIndex, change.Move);
                 return;
             }
             Draft d = DraftFor(s.Container);
             byte[] data = s.Container.Data;
             GState state = s.State;
+            Matrix move = change.Move, back, inv;
+            bool flat = !state.Ctm.TryInvert(out back), other = change.Picture != null && s.Kind == ShapeKind.Image && !flat;
+            if (flat) move = Matrix.Identity;
+            double thicker = Thicker(s, move), half = s.Kind == ShapeKind.Path && s.Stroke ? state.LineWidth * Math.Sqrt(Math.Abs(state.Ctm.Det)) / 2 : 0;
+            RectD all = s.Kind == ShapeKind.Shading ? RectD.Infinite : s.Quad.Bounds.Inflate(half), around = Around(s.Container), seen = all.Intersect(state.OwnClip).Intersect(around);
+            bool goes = !move.IsIdentity, odd = state.Clips != null && !state.Clips.Plain, outside = !around.Inflate(0.01).Contains(all), cropped = odd || outside || !state.OwnClip.Inflate(0.01).Contains(all);
+            // The crop was made for this one thing, which may well fill it completely.
+            bool tight = odd && seen.Contains(state.OwnClip.Inflate(-1));
+
+            // From the space that the new operators are written for to the page.
+            Matrix to = state.Ctm * move;
             ByteWriter body = new ByteWriter();
-            if (alpha >= 0) body.Name(AddResource(d, "ExtGState", Opacity(alpha, alpha), "SPg")).Raw(" gs ");
-            if (color >= 0) Rgb(body, color, s.Fill, s.Stroke);
-            if (s.Kind == ShapeKind.Form && alpha >= 0 && !s.Content.Stream.Dict.Has("Group"))
+            if (change.Alpha >= 0) body.Name(AddResource(d, "ExtGState", Opacity(change.Alpha, change.Alpha), "SPg")).Raw(" gs ");
+            if (change.Color >= 0) Rgb(body, change.Color, s.Fill, s.Stroke);
+            if (other)
+            {
+                if (!change.SamePlace)
+                {
+                    to = change.Place ?? change.Picture.Into(s.Grip, model.Page.Rotate, tight) * move;
+                    // Such a mask is the outline of the old picture.
+                    if (state.SoftMask) body.Name(AddResource(d, "ExtGState", new PdfDict().With("Type", new PdfName("ExtGState")).With("SMask", new PdfName("None")), "SPg")).Raw(" gs ");
+                }
+                TakeOut(d, s.Name);
+                body.Name(AddResource(d, "XObject", pictures.Put(change.Picture, s.Image.Dict["OC"], added), "SPx")).Raw(" Do");
+            }
+            else if (s.Kind == ShapeKind.Form && change.Alpha >= 0 && !s.Content.Stream.Dict.Has("Group"))
             {
                 // Only a transparency group fades as a whole; loose contents may set their own opacity.
                 PdfStream f = s.Content.Stream;
                 PdfDict group = new PdfDict().With("S", new PdfName("Transparency"));
                 int copy = doc.NewNum();
                 added[copy] = new PdfStream(f.Dict.Clone().With("Group", group), f.Buf, f.Off, f.Len, f.CryptNum, f.CryptGen);
+                TakeOut(d, s.Name);
                 body.Name(AddResource(d, "XObject", new PdfRef(copy, 0), "SPx")).Raw(" Do");
             }
-            else if (s.Mixed)
+            else if (s.Mixed || (s.Kind == ShapeKind.Path && s.Stroke && IsUneven(move)))
             {
-                Matrix back;
-                if (state.Ctm.TryInvert(out back)) Transform(body, s.PathCtm * back);
-                body.Bytes(PathOnly(s));
+                Matrix points = Matrix.Identity, pen = new Matrix(thicker, 0, 0, thicker, 0, 0);
+                if (s.Stroke && IsUneven(move) && (s.PathCtm * pen).TryInvert(out inv))
+                {
+                    points = s.PathCtm * move * inv;
+                    to = state.Ctm * pen;
+                }
+                if (s.Mixed && !flat) Transform(body, s.PathCtm * back);
+                body.Bytes(PathOnly(s, points));
             }
             else body.Bytes(data, s.Start, s.End - s.Start);
 
-            ByteWriter w = new ByteWriter();
-            Matrix inv;
-            if (!move.IsIdentity)
+            Spot spot = null;
+            if (goes)
             {
-                RectD all = s.Kind == ShapeKind.Shading ? RectD.Infinite : s.Quad.Bounds, seen = all.Intersect(state.OwnClip);
-                Quad target = Quad.FromRect(s.Kind == ShapeKind.Shading ? s.Bounds : seen, move);
-                SaveFrame frame = FindRoom(state, s.Frame, seen, target.Bounds);
-                bool worse = !seen.Inflate(Slack).Contains(target.Bounds), leave = worse && LeavesCrop(s.Container, s, target.Bounds);
-                if (worse) GrowBoxes(s.Container, new[] { target });
-                Matrix there = leave ? s.Container.StartCtm : frame != null ? frame.Saved.Ctm : Matrix.Identity;
-                if ((leave || frame != null) && there.TryInvert(out inv))
+                Quad target = s.Kind == ShapeKind.Shading ? Quad.FromRect(s.Bounds, move) : cropped ? Quad.FromRect(seen, move) : other ? Quad.FromRect(new RectD(0, 0, 1, 1), to) : s.Quad.Transform(move);
+                if (half > 0)
                 {
-                    w.Raw("\nq ");
-                    Transform(w, move * inv);
-                    // A cropped picture moves together with its crop.
-                    if (!state.OwnClip.Inflate(0.01).Contains(all)) CopyClips(w, data, state.Clips);
-                    Transform(w, state.Ctm);
-                    CopyState(w, data, state, true);
-                    w.Bytes(body.Buffer, 0, body.Length).Raw(" Q\n");
-                    Cut(d, s.Start, s.End, Remainder(s), false);
-                    if (leave) d.Tail.Bytes(w.Buffer, 0, w.Length);
-                    else Cut(d, frame.End, frame.End, w.ToArray(), false);
-                    return;
+                    double most, least;
+                    move.Factors(out most, out least);
+                    target = target.Grow(half * Math.Max(0, cropped ? thicker - least : thicker));
                 }
+                spot = FindSpot(s.Container, s, s.Z, tight, seen, target.Bounds, new[] { target });
             }
+            if (!(spot == null ? state.Ctm : spot.Ctm).TryInvert(out inv))
+            {
+                spot = null;
+                inv = back;
+            }
+            ByteWriter w = new ByteWriter();
             // What was mixed into the path sets the state for the path itself, a clip only for what follows.
-            if (s.Mixed) w.Bytes(Remainder(s)).Byte(' ');
-            w.Raw("q ");
-            if (!move.IsIdentity && state.Ctm.TryInvert(out inv)) Transform(w, state.Ctm * move * inv);
-            w.Bytes(body.Buffer, 0, body.Length).Raw(" Q ");
-            if (!s.Mixed) w.Bytes(Remainder(s));
-            Cut(d, s.Start, s.End, w.ToArray(), false);
+            if (s.Mixed && spot == null) w.Bytes(Remainder(s)).Byte(' ');
+            w.Raw(spot == null ? "q " : "\nq ");
+            Matrix undo;
+            if (goes && cropped && move.TryInvert(out undo))
+            {
+                // A cropped picture moves together with its crop.
+                Transform(w, move * inv);
+                if (outside) Box(w, around.Intersect(seen.Inflate(1 + 10 * half)));
+                CopyClips(w, data, state.Clips);
+                Transform(w, to * undo);
+            }
+            else if (!flat) Transform(w, to * inv);
+            if (spot != null) CopyState(w, data, state, true);
+            w.Bytes(body.Buffer, 0, body.Length).Raw(spot == null ? " Q " : " Q\n");
+            if (spot == null)
+            {
+                if (!s.Mixed) w.Bytes(Remainder(s));
+                Cut(d, s.Start, s.End, w.ToArray(), true);
+                return;
+            }
+            Cut(d, s.Start, s.End, Remainder(s), false);
+            Put(spot, w, true);
         }
 
         /// <summary>Paints a filled shape on top of the page.</summary>
@@ -417,32 +574,145 @@ namespace SuaPdf.Core
         // ---------------------------------------------------------------- finding room
 
         /// <summary>
-        /// When the new position would be cut off by a clip (typical for spreadsheet cells), returns the
-        /// innermost q/Q pair after which there is room. Null when staying in place is right.
+        /// Where an item has to go because its new position would be cut off, typically by the crop of a spreadsheet cell.
+        /// Null when staying in place is right.
         /// </summary>
-        private static SaveFrame FindRoom(GState s, SaveFrame frame, RectD before, RectD after)
+        /// <param name="takesCrop">The crop moves along with the item, so it has to leave that in any case.</param>
+        /// <param name="area">What it is going to cover, to make room for it.</param>
+        /// <param name="z">Where it is in the paint order.</param>
+        private Spot FindSpot(Container c, PageItem item, int z, bool takesCrop, RectD before, RectD after, IEnumerable<Quad> area)
         {
-            RectD clip = s.OwnClip.Inflate(Slack);
-            if (after.IsEmpty || clip.Contains(after)) return null;
+            GState s = item.State;
+            RectD all = after;
+            double slack = item is TextOp ? Slack : Fine;
+            // Nobody sees what lies beside the page.
+            after = after.Intersect(model.Page.Box.Inflate(slack - Slack));
             // What was cut off before the edit may stay so, as long as it does not get worse.
-            if (!clip.Contains(before) && before.Inflate(Slack).Contains(after)) return null;
-            for (SaveFrame f = frame; f != null; f = f.Outer)
-                if (f.End >= 0 && f.Saved.OwnClip.Inflate(Slack).Contains(after)) return f;
-            return null;
+            bool worse = !after.IsEmpty && !before.Inflate(slack).Contains(after);
+            if (!worse && !takesCrop) return null;
+            Spot p = new Spot { Into = DraftFor(c), Ctm = c.StartCtm };
+            if (worse && IsCropped(c, after, slack))
+            {
+                p.Out = true;
+                p.Into.AwayArea.Add(all);
+                return p;
+            }
+            bool leaves = worse && LeavesCrop(c, item, z, after, slack);
+            if (worse) GrowBoxes(c, area, slack, leaves ? c : null);
+            if (leaves) return p;
+            if (!takesCrop && s.OwnClip.Inflate(slack).Contains(after)) return null;
+            for (SaveFrame f = item.Frame; f != null; f = f.Outer)
+            {
+                if (f.End < 0 || (takesCrop && f.Saved.Clips == s.Clips) || !f.Saved.OwnClip.Inflate(slack).Contains(after)) continue;
+                p.After = f;
+                p.Ctm = f.Saved.Ctm;
+                break;
+            }
+            return p;
+        }
+
+        /// <summary>What crops everything in a form from outside, apart from the edge of the page.</summary>
+        private static RectD Around(Container c)
+        {
+            RectD r = RectD.Infinite;
+            for (; c.Kind != ContainerKind.Page; c = c.Parent)
+            {
+                if (c.HasBox) r = r.Intersect(Quad.FromRect(c.Box, c.StartCtm).Bounds);
+                if (c.Kind == ContainerKind.Annotation) break;
+                r = r.Intersect(c.Outer.OwnClip);
+            }
+            return r;
+        }
+
+        private static void Box(ByteWriter w, RectD r)
+        {
+            w.Num(r.X0).Byte(' ').Num(r.Y0).Byte(' ').Num(r.Width).Byte(' ').Num(r.Height).Raw(" re W n ");
+        }
+
+        /// <summary>The form, or one that it is part of, is drawn within a crop that is too small.</summary>
+        private static bool IsCropped(Container c, RectD after, double slack)
+        {
+            for (; c.Kind == ContainerKind.Form; c = c.Parent)
+                if (!c.Outer.OwnClip.Inflate(slack).Contains(after)) return true;
+            return false;
+        }
+
+        /// <summary>Adds finished operators where there is room for them.</summary>
+        private static void Put(Spot p, ByteWriter w, bool mark)
+        {
+            if (p.After != null)
+            {
+                Cut(p.Into, p.After.End, p.After.End, w.ToArray(), mark);
+                return;
+            }
+            (p.Out ? p.Into.Away : p.Into.Tail).Bytes(w.Buffer, 0, w.Length);
+            if (p.Out) p.Into.MarkAway |= mark;
+            else p.Into.MarkTail |= mark;
+        }
+
+        /// <summary>Puts what the surroundings of a form would cut off into a form of its own, which is drawn the same way but behind them.</summary>
+        private void MoveOut(Draft d)
+        {
+            Container c = d.Container;
+            Matrix inv;
+            if (d.Away.Length == 0) return;
+            ShapeItem use = model.Shapes.Find(delegate(ShapeItem x) { return x.Content == c; });
+            RectD area = d.AwayArea.Inflate(2 + 0.3 * Math.Min(d.AwayArea.Width, d.AwayArea.Height));
+            PdfDict f = c.Stream.Dict.Clone();
+            foreach (string k in new[] { "Filter", "F", "DecodeParms", "DP", "Length", "StructParents", "StructParent" }) f[k] = null;
+            RectD box = c.StartCtm.TryInvert(out inv) ? Quad.FromRect(area, inv).Bounds : c.Box;
+            f["BBox"] = PdfArray.Of(box.X0, box.Y0, box.X1, box.Y1);
+            PdfStream form = new PdfStream(f, d.Away.ToArray());
+            int num = doc.NewNum();
+            added[num] = form;
+            d.Lent.Add(form);
+            if (d.MarkAway) result.Wraps++;
+
+            Spot p = FindSpot(use.Container, use, use.Z, false, RectD.Empty, d.AwayArea, new[] { Quad.FromRect(area, Matrix.Identity) }) ?? new Spot { Into = DraftFor(use.Container), Ctm = use.Container.StartCtm };
+            if (!p.Ctm.TryInvert(out inv)) inv = Matrix.Identity;
+            ByteWriter w = new ByteWriter().Raw("\nq ");
+            Transform(w, use.State.Ctm * inv);
+            CopyState(w, use.Container.Data, use.State, true);
+            Put(p, w.Name(AddResource(p.Into, "XObject", new PdfRef(num, 0), "SPx")).Raw(" Do Q\n"), d.MarkAway);
+        }
+
+        /// <summary>Those of the resources that some content names.</summary>
+        private PdfDict Named(PdfDict resources, PdfStream content)
+        {
+            HashSet<string> names = new HashSet<string>(StringComparer.Ordinal);
+            PdfLexer lx = new PdfLexer(content.Buf, content.Off, content.Off + content.Len);
+            while (lx.Next() != Tok.Eof)
+                if (lx.Type == Tok.Name) names.Add(lx.Text);
+            PdfDict r = new PdfDict();
+            foreach (KeyValuePair<string, PdfObj> kv in resources.Map)
+            {
+                PdfDict all = doc.Resolve(kv.Value) as PdfDict, some = new PdfDict();
+                if (all == null) continue;
+                foreach (KeyValuePair<string, PdfObj> x in all.Map)
+                    if (names.Contains(x.Key)) some[x.Key] = x.Value;
+                if (some.Map.Count > 0) r[kv.Key] = some;
+            }
+            return r;
         }
 
         /// <summary>Forms and annotations cannot paint outside their box, so the box grows with the text.</summary>
-        private void GrowBoxes(Container c, IEnumerable<Quad> areas)
+        /// <param name="last">Where it is going to be painted after everything else, if anywhere.</param>
+        private void GrowBoxes(Container c, IEnumerable<Quad> areas, double slack, Container last)
         {
             for (; c.Kind != ContainerKind.Page; c = c.Parent)
             {
                 Matrix inv;
                 if (c.HasBox && c.StartCtm.TryInvert(out inv))
                 {
-                    Draft d = DraftFor(c);
-                    RectD box = d.Box ?? c.Box, need = box;
+                    RectD need = c.Box;
                     foreach (Quad q in areas) need.Add(q.Transform(inv).Bounds);
-                    if (!box.Inflate(Slack * Math.Sqrt(Math.Abs(inv.Det))).Contains(need)) d.Box = need;
+                    if (!c.Box.Inflate(slack * Math.Sqrt(Math.Abs(inv.Det))).Contains(need))
+                    {
+                        Draft d = DraftFor(c);
+                        if (d.Box != null) need.Add(d.Box.Value);
+                        d.Box = need;
+                        d.Grown |= c != last;
+                    }
                 }
                 if (c.Kind == ContainerKind.Annotation) return;
             }
@@ -452,23 +722,25 @@ namespace SuaPdf.Core
         /// Tells whether an item that outgrows the box of its form has to be painted after the rest of the
         /// form: growing the box alone would also uncover parts of other things that it crops.
         /// </summary>
-        private bool LeavesCrop(Container c, PageItem item, RectD after)
+        private bool LeavesCrop(Container c, PageItem item, int z, RectD after, double slack)
         {
             if (after.IsEmpty || !c.HasBox || c.Kind == ContainerKind.Page) return false;
             RectD box = Quad.FromRect(c.Box, c.StartCtm).Bounds;
-            if (box.Inflate(Slack).Contains(after)) return false;
+            if (box.Inflate(slack).Contains(after)) return false;
             bool crops = false;
+            ShapeItem own = item as ShapeItem;
+            Container inside = own == null ? null : own.Content;
             foreach (ShapeItem s in model.Shapes)
             {
-                if (s == item || !Within(s.Container, c)) continue;
+                if (s == item || !Within(s.Container, c) || Within(s.Container, inside)) continue;
                 // Being over or under a thin line hardly matters; anything filled does.
-                if (s.Z > item.Z && (s.Fill || s.Kind != ShapeKind.Path) && s.Bounds.Overlaps(after)) return false;
+                if (s.Z > z && (s.Fill || s.Kind != ShapeKind.Path) && s.Bounds.Overlaps(after)) return false;
                 crops |= s.Kind == ShapeKind.Shading || !box.Inflate(0.01).Contains(s.Extent);
             }
             foreach (TextOp t in model.Texts)
             {
-                if (t == item || plans.ContainsKey(t) || !Within(t.Container, c)) continue;
-                if (t.Z > item.Z && t.Bounds.Overlaps(after)) return false;
+                if (t == item || plans.ContainsKey(t) || !Within(t.Container, c) || Within(t.Container, inside)) continue;
+                if (t.Z > z && t.Bounds.Overlaps(after)) return false;
                 crops |= !box.Inflate(0.01).Contains(t.Bounds);
             }
             if (crops) DraftFor(c).KeepCrop = true;
@@ -477,7 +749,7 @@ namespace SuaPdf.Core
 
         private static bool Within(Container c, Container of)
         {
-            for (; c != null; c = c.Parent)
+            for (; c != null && of != null; c = c.Parent)
                 if (c == of) return true;
             return false;
         }
@@ -500,6 +772,7 @@ namespace SuaPdf.Core
             foreach (TextOp t in planOrder)
                 foreach (Show g in plans[t].Added)
                 {
+                    g.Look.Z = Math.Min(g.Look.Z, t.Z);
                     g.Look.Before.Add(t.Bounds);
                     if (g.Char == null || g.Char.Text != " ") g.Look.After.Add(Box(t, g).Bounds);
                 }
@@ -528,23 +801,14 @@ namespace SuaPdf.Core
                     {
                         Container top = t.Container;
                         while (top.Kind == ContainerKind.Form) top = top.Parent;
-                        GrowBoxes(top, area);
+                        GrowBoxes(top, area, Slack, top);
                         Draft f = DraftFor(top);
                         Standalone(f.Tail, f, t, part, look, top.StartCtm);
                         f.MarkTail |= p.Mark;
                         continue;
                     }
-                    // What was cut off before the edit may stay so, as long as it does not get worse.
-                    bool worse = !look.Before.Inflate(Slack).Contains(look.After), leave = worse && LeavesCrop(t.Container, t, look.After);
-                    if (worse) GrowBoxes(t.Container, area);
-                    if (leave)
-                    {
-                        Standalone(d.Tail, d, t, part, look, t.Container.StartCtm);
-                        d.MarkTail |= p.Mark;
-                        continue;
-                    }
-                    SaveFrame room = FindRoom(t.State, t.Frame, look.Before, look.After);
-                    if (room == null)
+                    Spot spot = FindSpot(t.Container, t, look.Z, false, look.Before, look.After, area);
+                    if (spot == null)
                     {
                         // Glyphs have absolute positions, so the order only matters for reading.
                         stay.InsertRange(slot, part);
@@ -552,8 +816,8 @@ namespace SuaPdf.Core
                         continue;
                     }
                     ByteWriter w = new ByteWriter().Byte('\n');
-                    Standalone(w, d, t, part, look, room.Saved.Ctm);
-                    Cut(d, room.End, room.End, w.ToArray(), p.Mark);
+                    Standalone(w, d, t, part, look, spot.Ctm);
+                    Put(spot, w, p.Mark);
                 }
                 Cut(d, t.Start, t.End, InPlace(d, t, stay), p.Mark);
             }
@@ -947,8 +1211,43 @@ namespace SuaPdf.Core
             d.Splices.Add(new Splice { Start = start, End = end, With = with, Mark = mark });
         }
 
+        /// <summary>Notes that a picture or form was taken out of the content once.</summary>
+        private void TakeOut(Draft d, string name)
+        {
+            for (Container c = name == null ? null : d.Container; c != null; c = c.Borrows ? c.Parent : null)
+            {
+                int n;
+                Draft x = DraftFor(c);
+                x.Gone.TryGetValue(name, out n);
+                x.Gone[name] = n + 1;
+            }
+        }
+
+        /// <summary>What the page does not show any more should not stay in the file either, where others could find it.</summary>
+        private void Tidy(Draft d)
+        {
+            foreach (KeyValuePair<string, int> kv in d.Gone)
+            {
+                int uses;
+                if (d.Needed.Contains(kv.Key) || !d.Container.Uses.TryGetValue(kv.Key, out uses) || uses > kv.Value) continue;
+                if (d.Resources == null) d.Resources = d.Container.Resources.Clone();
+                PdfDict all = doc.GetDict(d.Resources, "XObject");
+                if (all == null) continue;
+                PdfRef r = all[kv.Key] as PdfRef;
+                if (r != null) result.Taken.Add(new KeyValuePair<string, int>(kv.Key, r.Num));
+                d.Resources["XObject"] = all.Clone().With(kv.Key, null);
+            }
+        }
+
         /// <summary>Name of a resource, added to the container's dictionary unless it is already there.</summary>
         private string AddResource(Draft d, string category, PdfObj value, string prefix)
+        {
+            string name = ResourceName(d, category, value, prefix);
+            d.Needed.Add(name);
+            return name;
+        }
+
+        private string ResourceName(Draft d, string category, PdfObj value, string prefix)
         {
             if (d.Resources == null) d.Resources = d.Container.Resources.Clone();
             PdfDict group = doc.GetDict(d.Resources, category) ?? new PdfDict();
@@ -969,11 +1268,11 @@ namespace SuaPdf.Core
             Container c = d.Container;
             byte[] old = c.Data;
             ByteWriter w = new ByteWriter();
-            bool wrap = d.Tail.Length > 0 && (!c.EndsClean || d.KeepCrop);
+            bool crop = d.KeepCrop && !d.Grown, wrap = d.Tail.Length > 0 && (!c.EndsClean || crop);
             if (wrap)
             {
                 w.Raw("q\n");
-                if (d.KeepCrop) w.Num(c.Box.X0).Byte(' ').Num(c.Box.Y0).Byte(' ').Num(c.Box.Width).Byte(' ').Num(c.Box.Height).Raw(" re W n\n");
+                if (crop) Box(w, c.Box);
                 foreach (int[] q in c.StrayRestores) Cut(d, q[0], q[1], new byte[0], false);
             }
             // Operands without an operator, such as an array that is never closed, would swallow what comes next.
@@ -1029,7 +1328,9 @@ namespace SuaPdf.Core
                 for (int i = model.Containers.Count - 1; i >= 0; i--)
                 {
                     Draft d;
-                    if (drafts.TryGetValue(model.Containers[i], out d)) Store(d);
+                    if (!drafts.TryGetValue(model.Containers[i], out d)) continue;
+                    MoveOut(d);
+                    Store(d);
                 }
                 StoreAnnotations();
                 foreach (KeyValuePair<int, PdfObj> kv in added) doc.Set(kv.Key, kv.Value);
@@ -1049,11 +1350,24 @@ namespace SuaPdf.Core
 
         private void Store(Draft d)
         {
-            if (d.Splices.Count == 0 && d.Tail.Length == 0 && d.Box == null) return;
+            Tidy(d);
             Container c = d.Container;
+            foreach (PdfStream f in d.Lent)
+            {
+                PdfDict all = d.Resources ?? c.Resources;
+                f.Dict["Resources"] = model.Containers.Exists(delegate(Container x) { return x.Parent == c && x.Borrows; }) ? all : Named(all, f);
+            }
+            if (d.Splices.Count == 0 && d.Tail.Length == 0 && d.Box == null)
+            {
+                // A part without resources of its own was the last to use something of these.
+                if (c.Kind == ContainerKind.Page && d.Resources != null) EditPage()["Resources"] = d.Resources;
+                return;
+            }
             byte[] data = NewData(d);
             if (c.Kind == ContainerKind.Page)
             {
+                // The small picture of the page that some programs keep in the file shows the old state.
+                EditPage()["Thumb"] = null;
                 EditPage()["Contents"] = doc.Add(new PdfStream(new PdfDict(), data));
                 if (d.Resources != null) EditPage()["Resources"] = d.Resources;
                 return;
@@ -1071,6 +1385,7 @@ namespace SuaPdf.Core
             }
             // Other pages may use the same form, so this page gets its own copy.
             Draft parent = DraftFor(c.Parent);
+            TakeOut(parent, c.DoName);
             string name = AddResource(parent, "XObject", copy, "SPx");
             Cut(parent, c.DoStart, c.DoEnd, new ByteWriter().Name(name).Raw(" Do").ToArray(), false);
         }

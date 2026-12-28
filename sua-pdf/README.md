@@ -1,7 +1,8 @@
 # SuaPDF
 
-Phần mềm nhỏ cho Windows, chỉ làm một việc: sửa chữ có sẵn trong file PDF. Sửa được chữ chéo, chữ nằm dưới lớp phủ,
-và cả lớp phủ (ảnh, khung màu, watermark, con dấu). Giao diện tiếng Việt, giải nén là chạy.
+Phần mềm nhỏ cho Windows, chỉ làm một việc: sửa chữ và ảnh có sẵn trong file PDF. Sửa được chữ chéo, chữ nằm dưới lớp
+phủ, và cả lớp phủ (ảnh, khung màu, watermark, con dấu). Ảnh thì thay, co giãn, xoay góc màu được. Mỗi file nằm ở một tab.
+Giao diện tiếng Việt, giải nén là chạy.
 
 Cách dùng xem trong [HUONG-DAN.txt](HUONG-DAN.txt).
 
@@ -14,11 +15,14 @@ giữ nguyên. Thứ tự các lớp vì vậy không đổi, chữ dưới lớ
   font có bề rộng chữ gần nhất và báo cho người dùng.
 - Dòng canh trái, giữa, phải hay đều hai bên được nhận ra từ các dòng xung quanh, nên mép cần đứng yên sẽ đứng yên.
 - File đã bị phần mềm khác làm hỏng thì có “Chép định dạng”, “Dàn lại chữ” và “Vẽ lại ký tự bị mất”.
+- Ảnh JPG thay vào không bị nén lại nên không giảm chất lượng; thông tin máy ảnh ghi kèm, như nơi chụp, thì bỏ. Ảnh cũ
+  và những gì không còn dùng tới không nằm lại trong file.
 
 ## Vì sao ít bị Defender nghi ngờ
 
 - Không nén hay mã hoá file exe, không tự giải nén ra thư mục tạm, không cài dịch vụ, không ghi registry, không dùng mạng,
   không xin quyền quản trị. Chỉ ghi vào thư mục của file PDF được lưu.
+- Khi mở thêm file từ Explorer, bản chạy sau chỉ gửi tên file cho cửa sổ đang mở (`WM_COPYDATA`) rồi tắt.
 - Dùng .NET Framework 4.6 có sẵn trong mọi Windows 10 nên không phải kèm theo gì ngoài `pdfium.dll`.
 - Mỗi lần mã thay đổi, GitHub Actions chạy thử chương trình khi Defender bật hết các lớp bảo vệ như trên máy ở nhà, rồi
   quét lại bản đóng gói. Có mẫu thử để chắc rằng Defender đang canh thật.
@@ -50,8 +54,8 @@ mà ra thì biên dịch bằng SDK, đóng gói rồi so `SuaPDF.exe` trong hai
 | Thư mục | Nội dung |
 | --- | --- |
 | `src/Core` | Đọc, ghi, giải mã PDF; font; gom ký tự thành dòng; sửa trang; hoàn tác. Không dính tới giao diện. |
-| `src/Render` | Gọi PDFium để vẽ trang. PDFium chỉ vẽ, không đụng vào file. |
-| `src/UI` | Cửa sổ, khung gõ chữ, bảng bên phải. |
+| `src/Render` | Gọi PDFium để vẽ trang (PDFium chỉ vẽ, không đụng vào file). Đọc file ảnh, xoay màu ảnh. |
+| `src/UI` | Cửa sổ, tab, khung gõ chữ, bảng bên phải. |
 | `src/Data` | Bảng tên ký tự và bề rộng của 14 font chuẩn, do `tools/gen_fontdata.py` tạo. |
 | `tests` | Chương trình kiểm tra lõi và các file mẫu. |
 | `tests/windows` | Kịch bản chạy trên Windows: kiểm tra lõi, sửa file vừa in từ trình duyệt, máy in ảo và WordPad, điều khiển chuột và bàn phím thật, quét Defender. |
@@ -64,7 +68,8 @@ Mã viết theo C# 5 để trình biên dịch có sẵn trong Windows dịch đ
 
     Tests.exe edit FILE.pdf       sửa từng dòng rồi so toàn bộ phần còn lại của trang
     Tests.exe rewrite FILE.pdf    ghi lại từng lệnh vẽ, trang phải y như cũ
-    Tests.exe shapes FILE.pdf     xoá, dời, đổi màu từng hình
+    Tests.exe shapes FILE.pdf     xoá, dời, xoay, co giãn, đổi màu từng hình
+    Tests.exe pictures FILE.pdf   thay và xoay màu từng ảnh rồi so từng điểm ảnh
     Tests.exe session FILE.pdf    xem trước, hoàn tác, làm lại, lưu, bấm chọn
     Tests.exe letters FILE.pdf    gõ vào mỗi dòng những chữ mà font trong file không có
     Tests.exe lines FILE.pdf DANH-SACH.txt    các dòng đọc được phải đúng như danh sách

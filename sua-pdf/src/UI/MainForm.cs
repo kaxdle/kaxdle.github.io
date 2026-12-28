@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.Threading;
 using System.Windows.Forms;
 using SuaPdf.Core;
 
@@ -17,18 +18,47 @@ namespace SuaPdf.UI
 
         private readonly ToolTip tip = new ToolTip { InitialDelay = 450, ReshowDelay = 100, AutoPopDelay = 12000 };
         private readonly Bar bar;
+        private readonly Tabs tabs;
         private readonly Notice notice = new Notice();
         private readonly Canvas canvas = new Canvas();
         private readonly SidePanel side;
         private readonly LineBox line;
         private readonly BarItem open, save, saveAs, undo, redo, pick, addText, cover, erase, see, previous, pageLabel, next, zoomOut, zoomLabel, zoomIn, fitWidth;
-        private EditSession session;
-        private string fileToOpen;
-        private bool mayOverwrite;
+        private string[] filesToOpen;
 
-        public MainForm(string file)
+        /// <summary>Files that were dropped here or sent by another copy of the program, until there is time for them.</summary>
+        private readonly List<string> arrived = new List<string>();
+        private readonly System.Windows.Forms.Timer inbox = new System.Windows.Forms.Timer { Interval = 50 };
+        private bool leaving;
+
+        /// <summary>An open file. All but the one on the screen are put aside the way they were left.</summary>
+        private sealed class Document
         {
-            fileToOpen = file;
+            public EditSession Session;
+
+            /// <summary>Null for the one on the screen, and for one that was never there yet.</summary>
+            public Canvas.Aside Aside;
+
+            /// <summary>The user knows that the original gets replaced, or saved the file somewhere else.</summary>
+            public bool MayOverwrite;
+
+            /// <summary>What there is to say about the file has been said.</summary>
+            public bool Told;
+
+            /// <summary>Says which ones were looked at last.</summary>
+            public int Seen;
+        }
+
+        private readonly List<Document> documents = new List<Document>();
+        private int current = -1, looks;
+
+        /// <summary>The file on the screen.</summary>
+        private EditSession session;
+
+        /// <param name="files">What to open at once.</param>
+        public MainForm(string[] files)
+        {
+            filesToOpen = files;
             Text = AppName;
             AutoScaleMode = AutoScaleMode.None;
             Font = Theme.Normal;
@@ -79,17 +109,24 @@ namespace SuaPdf.UI
             fitWidth = Item(UI.Icon.FitWidth, "", "Vừa chiều ngang (Ctrl+1)", delegate { canvas.FitWidth(); });
             bar.Back.AddRange(new[] { previous, pageLabel, next, zoomOut, zoomLabel, zoomIn, fitWidth });
 
+            tabs = new Tabs(tip);
+            tabs.Picked += delegate(int i) { Switch(i); };
+            tabs.Closing += delegate(int i) { CloseFile(i); };
+            tabs.Adding += OpenDialog;
             side = new SidePanel(tip);
             line = new LineBox(tip);
             canvas.Controls.Add(line);
             Controls.Add(canvas);
             Controls.Add(notice);
             Controls.Add(side);
+            Controls.Add(tabs);
             Controls.Add(bar);
             canvas.PaintOver += PaintOver;
             canvas.ViewChanged += delegate { ViewMoved(); };
             canvas.DrawFailed += delegate(int page, string why) { notice.Tell(Mood.Bad, "Không vẽ được trang " + (page + 1) + ": " + why); };
+            inbox.Tick += delegate { OpenArrived(); };
             SetUpEditing();
+            SetUpPictures();
             UpdateBar();
             ShowSelection();
         }
@@ -110,19 +147,54 @@ namespace SuaPdf.UI
                     // The window is gone already.
                 }
             });
-            string f = fileToOpen;
-            fileToOpen = null;
-            if (f != null) BeginInvoke((Action)delegate { OpenFile(f); });
+            string[] f = filesToOpen;
+            filesToOpen = new string[0];
+            if (f.Length > 0) BeginInvoke((Action)delegate { OpenFiles(f); });
+            Relay.Ready(Handle);
+        }
+
+        protected override void OnHandleDestroyed(EventArgs e)
+        {
+            Relay.Gone(Handle);
+            base.OnHandleDestroyed(e);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            string[] f = Relay.Read(ref m);
+            if (f == null) base.WndProc(ref m);
+            else if (!leaving)
+            {
+                Arrive(f);
+                m.Result = new IntPtr(1);
+            }
+        }
+
+        /// <summary>Whoever brings the files waits until this returns.</summary>
+        private void Arrive(string[] files)
+        {
+            arrived.AddRange(files);
+            inbox.Start();
+        }
+
+        private void OpenArrived()
+        {
+            // Not below a question, which may be about the file on the screen, and not while something is being dragged.
+            if (!CanFocus || MouseButtons != MouseButtons.None) return;
+            inbox.Stop();
+            string[] f = arrived.ToArray();
+            arrived.Clear();
+            OpenFiles(f);
         }
 
         private void UpdateBar()
         {
-            bool any = session != null;
-            string back = any ? session.UndoLabel : null, again = any ? session.RedoLabel : null;
+            bool any = session != null, busy = any && session.HasPending;
+            string back = busy && kind.Length > 0 ? kind : any ? session.UndoLabel : null, again = any && !busy ? session.RedoLabel : null;
             bool dirty = any && session.IsDirty;
             save.Enabled = dirty;
             saveAs.Enabled = any;
-            undo.Enabled = back != null || (any && session.HasPending);
+            undo.Enabled = back != null || busy;
             undo.Tip = back == null ? "Hoàn tác (Ctrl+Z)" : "Hoàn tác: " + back + " (Ctrl+Z)";
             redo.Enabled = again != null;
             redo.Tip = again == null ? "Làm lại (Ctrl+Y)" : "Làm lại: " + again + " (Ctrl+Y)";
@@ -140,6 +212,7 @@ namespace SuaPdf.UI
             pageLabel.Text = any ? page + 1 + " / " + count : "";
             zoomLabel.Text = any ? Math.Round(canvas.Zoom * 100) + "%" : "";
             bar.Arrange();
+            tabs.Fill(documents.ConvertAll(delegate(Document d) { return d.Session.Path; }), documents.ConvertAll(delegate(Document d) { return d.Session.IsDirty; }), current);
             string title = any ? Path.GetFileName(session.Path) + (dirty ? " *" : "") + " - " + AppName : AppName;
             if (Text != title) Text = title;
         }
@@ -161,30 +234,128 @@ namespace SuaPdf.UI
 
         private void OpenDialog()
         {
-            using (OpenFileDialog d = new OpenFileDialog { Filter = Filter })
-                if (d.ShowDialog(this) == DialogResult.OK) OpenFile(d.FileName);
+            using (OpenFileDialog d = new OpenFileDialog { Filter = Filter, Multiselect = true })
+                if (d.ShowDialog(this) == DialogResult.OK) OpenFiles(d.FileNames);
         }
 
-        private void OpenFile(string path)
+        /// <summary>Opens files next to those that are open already, and shows the first one.</summary>
+        private void OpenFiles(string[] paths)
         {
-            if (!MayLeave()) return;
-            EditSession s;
-            try
+            List<string> failed = new List<string>();
+            int show = -1;
+            foreach (string path in paths)
             {
-                Cursor = Cursors.WaitCursor;
-                s = LoadFile(path, File.ReadAllBytes(path), null);
+                int i = -1;
+                try
+                {
+                    Cursor = Cursors.WaitCursor;
+                    i = IndexOf(path);
+                    if (i < 0)
+                    {
+                        EditSession s = LoadFile(path, File.ReadAllBytes(path), null);
+                        if (s != null) documents.Insert(i = documents.Count, new Document { Session = s });
+                    }
+                }
+                catch (Exception e)
+                {
+                    if (!Expected(e)) throw;
+                    failed.Add(Path.GetFileName(path) + "\n" + Explain(e));
+                }
+                finally
+                {
+                    Cursor = Cursors.Default;
+                }
+                if (show < 0) show = i;
             }
-            catch (Exception e)
+            if (show >= 0) Switch(show);
+            if (failed.Count == 0) return;
+            const int Most = 5;
+            int more = failed.Count - Most;
+            if (more > 0) failed.RemoveRange(Most, more);
+            Ask.Tell(this, failed.Count == 1 ? "Không mở được file" : "Không mở được " + (failed.Count + Math.Max(0, more)) + " file", string.Join("\n\n", failed.ToArray()) + (more > 0 ? "\n\n…" : ""));
+        }
+
+        /// <summary>Which of the open files it is, -1 for none.</summary>
+        private int IndexOf(string path)
+        {
+            path = Path.GetFullPath(path);
+            return documents.FindIndex(delegate(Document d) { return string.Equals(Path.GetFullPath(d.Session.Path), path, StringComparison.OrdinalIgnoreCase); });
+        }
+
+        /// <summary>Puts the file on the screen aside and shows another one the way it was left.</summary>
+        private void Switch(int index)
+        {
+            if (index == current) return;
+            PutAside();
+            Document d = documents[index];
+            current = index;
+            d.Seen = ++looks;
+            session = d.Session;
+            tabs.Visible = true;
+            if (d.Aside == null) canvas.Open(session);
+            else
             {
-                if (!Expected(e)) throw;
-                Ask.Tell(this, "Không mở được file", Path.GetFileName(path) + "\n\n" + Explain(e));
-                return;
+                canvas.TakeBack(d.Aside);
+                d.Aside = null;
+                // Nothing has to be drawn, which is when the page gets read otherwise.
+                int page = canvas.Current;
+                ThreadPool.QueueUserWorkItem(delegate { ReadAhead(d.Session, page); });
             }
-            finally
+            Use(Tool.Select);
+            canvas.Focus();
+            Greet();
+            // Pictures take a lot of memory: only the files that were looked at lately keep theirs.
+            foreach (Document x in documents)
+                if (x.Aside != null && x.Seen < looks - 5) x.Aside.Forget();
+        }
+
+        private void PutAside()
+        {
+            if (session == null) return;
+            Guard(delegate
             {
-                Cursor = Cursors.Default;
+                Settle();
+                Deselect();
+            });
+            ForgetSelection();
+            notice.Clear();
+            documents[current].Aside = canvas.PutAside();
+            session.Rest();
+            session = null;
+            current = -1;
+        }
+
+        private void CloseFile(int index)
+        {
+            Document stay = documents[current];
+            if (!MayLeave(index)) return;
+            if (index == current)
+            {
+                ForgetSelection();
+                notice.Clear();
+                canvas.Close();
+                session = null;
+                current = -1;
             }
-            if (s != null) Take(s);
+            else if (current > index) current--;
+            documents.RemoveAt(index);
+            // Back to what was on the screen; when that was closed itself, to the one that takes its place.
+            int next = documents.IndexOf(stay);
+            if (next < 0) next = Math.Min(index, documents.Count - 1);
+            if (next >= 0) Switch(next);
+            else
+            {
+                tabs.Visible = false;
+                tool = Tool.Select;
+                canvas.Cursor = Cursors.Default;
+                ShowSelection();
+            }
+            UpdateBar();
+        }
+
+        private void NextFile(int by)
+        {
+            if (documents.Count > 1) Switch((current + by + documents.Count) % documents.Count);
         }
 
         /// <summary>Asks for the password as often as needed; null when the user gives up.</summary>
@@ -204,18 +375,23 @@ namespace SuaPdf.UI
             }
         }
 
-        private void Take(EditSession s)
+        /// <summary>Says what is special about the file on the screen.</summary>
+        private void Greet()
         {
-            CloseDocument();
-            session = s;
-            mayOverwrite = false;
-            canvas.Open(s);
-            canvas.Focus();
-            Use(Tool.Select);
-            if (!s.Doc.CanModify) TellLocked();
-            else if (s.Doc.IsSigned) notice.Tell(Mood.Warn, "File này có chữ ký số. Sửa và lưu lại thì chữ ký không còn hợp lệ nữa.", "Đã hiểu", delegate { }, null, null);
-            else if (s.Doc.WasRepaired) notice.Tell(Mood.Info, "File bị hỏng phần mục lục bên trong và đã được dựng lại. Lưu một lần là file lành hẳn.");
-            else notice.Clear();
+            Document d = documents[current];
+            if (Locked)
+            {
+                TellLocked();
+                return;
+            }
+            if (d.Told) return;
+            if (session.Doc.IsSigned)
+            {
+                notice.Tell(Mood.Warn, "File này có chữ ký số. Sửa và lưu lại thì chữ ký không còn hợp lệ nữa.", "Đã hiểu", delegate { d.Told = true; }, null, null);
+                return;
+            }
+            d.Told = true;
+            if (session.Doc.WasRepaired) notice.Tell(Mood.Info, "File bị hỏng phần mục lục bên trong và đã được dựng lại. Lưu một lần là file lành hẳn.");
         }
 
         private void TellLocked()
@@ -229,7 +405,12 @@ namespace SuaPdf.UI
                     EditSession s = new EditSession(session.Path, session.Doc.Data, p, fonts);
                     if (s.Doc.CanModify)
                     {
-                        Take(s);
+                        ForgetSelection();
+                        Canvas.Aside place = canvas.PutAside();
+                        documents[current].Session = session = place.Session = s;
+                        canvas.TakeBack(place);
+                        Use(Tool.Select);
+                        Greet();
                         return;
                     }
                 }
@@ -241,20 +422,13 @@ namespace SuaPdf.UI
             }, null, null);
         }
 
-        private void CloseDocument()
-        {
-            ForgetSelection();
-            canvas.Close();
-            canvas.Through = false;
-            session = null;
-        }
-
         /// <summary>Offers to save; false when the user wants to stay.</summary>
-        private bool MayLeave()
+        private bool MayLeave(int index)
         {
-            if (session == null) return true;
-            Settle();
-            if (!session.IsDirty) return true;
+            if (index == current) Guard(Settle);
+            if (!documents[index].Session.IsDirty) return true;
+            // Nobody should have to decide about something that cannot be seen.
+            Switch(index);
             int a = Ask.Choose(this, "Lưu thay đổi trong " + Path.GetFileName(session.Path) + "?", "", "Lưu", "Không lưu", "Huỷ");
             return a == 1 || (a == 0 && Save());
         }
@@ -264,7 +438,7 @@ namespace SuaPdf.UI
             if (session == null) return false;
             Settle();
             if (!session.IsDirty) return true;
-            if (!mayOverwrite)
+            if (!documents[current].MayOverwrite)
             {
                 int a = Ask.Choose(this, "Ghi đè lên file gốc?", "File gốc sẽ được thay bằng bản đã sửa. Chọn “Lưu thành file mới” nếu muốn giữ lại bản cũ.", "Ghi đè", "Lưu thành file mới", "Huỷ");
                 if (a == 1) return SaveAs();
@@ -278,8 +452,14 @@ namespace SuaPdf.UI
             if (session == null) return false;
             Settle();
             string name = Path.GetFileNameWithoutExtension(session.Path);
-            using (SaveFileDialog d = new SaveFileDialog { Filter = Filter, DefaultExt = "pdf", FileName = name + (mayOverwrite ? "" : " (đã sửa)") + ".pdf", InitialDirectory = Path.GetDirectoryName(session.Path) })
-                return d.ShowDialog(this) == DialogResult.OK && Write(d.FileName);
+            using (SaveFileDialog d = new SaveFileDialog { Filter = Filter, DefaultExt = "pdf", FileName = name + (documents[current].MayOverwrite ? "" : " (đã sửa)") + ".pdf", InitialDirectory = Path.GetDirectoryName(session.Path) })
+                while (d.ShowDialog(this) == DialogResult.OK)
+                {
+                    int there = IndexOf(d.FileName);
+                    if (there < 0 || there == current) return Write(d.FileName);
+                    Ask.Tell(this, "File này đang mở ở tab khác", "Đặt tên khác, hoặc đóng tab “" + Path.GetFileName(d.FileName) + "” trước rồi lưu lại.");
+                }
+            return false;
         }
 
         private bool Write(string path)
@@ -304,7 +484,7 @@ namespace SuaPdf.UI
             {
                 Cursor = Cursors.Default;
             }
-            mayOverwrite = true;
+            documents[current].MayOverwrite = true;
             UpdateBar();
             notice.Tell(Mood.Info, "Đã lưu " + path);
             return true;
@@ -319,31 +499,45 @@ namespace SuaPdf.UI
         {
             if (e is OutOfMemoryException) return "File quá lớn so với bộ nhớ còn trống.";
             if (e is UnauthorizedAccessException) return "Windows không cho đọc file này.";
+            if (e is FileNotFoundException || e is DirectoryNotFoundException) return "Không còn thấy file này. Có thể nó đã bị xoá, đổi tên hoặc chuyển đi.";
             return e.Message;
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             base.OnFormClosing(e);
-            if (!e.Cancel && !MayLeave()) e.Cancel = true;
+            leaving = true;
+            for (int i = 0; i < documents.Count && !e.Cancel; i++) e.Cancel = !MayLeave(i);
+            leaving = !e.Cancel;
         }
 
         protected override void OnDragEnter(DragEventArgs e)
         {
             string[] f = e.Data.GetData(DataFormats.FileDrop) as string[];
-            e.Effect = f != null && f.Length == 1 ? DragDropEffects.Copy : DragDropEffects.None;
+            e.Effect = f != null && f.Length > 0 ? DragDropEffects.Copy : DragDropEffects.None;
             base.OnDragEnter(e);
         }
 
         protected override void OnDragDrop(DragEventArgs e)
         {
             string[] f = e.Data.GetData(DataFormats.FileDrop) as string[];
-            // The program that the file comes from waits until this returns.
-            if (f != null && f.Length > 0) BeginInvoke((Action)delegate { OpenFile(f[0]); });
+            if (f != null && f.Length > 0) Arrive(f);
             base.OnDragDrop(e);
         }
 
         // ---------------------------------------------------------------- keys
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            Redrag(e);
+        }
+
+        protected override void OnKeyUp(KeyEventArgs e)
+        {
+            base.OnKeyUp(e);
+            Redrag(e);
+        }
 
         protected override bool ProcessCmdKey(ref Message m, Keys k)
         {
@@ -369,6 +563,16 @@ namespace SuaPdf.UI
             bool typing = !canvas.Focused;
             switch (k)
             {
+                case Keys.Control | Keys.Tab:
+                    NextFile(1);
+                    return true;
+                case Keys.Control | Keys.Shift | Keys.Tab:
+                    NextFile(-1);
+                    return true;
+                case Keys.Control | Keys.W:
+                case Keys.Control | Keys.F4:
+                    CloseFile(current);
+                    return true;
                 case Keys.Control | Keys.Z:
                     Undo();
                     return true;

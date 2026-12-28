@@ -272,16 +272,16 @@ namespace SuaPdf.UI
     internal sealed class SidePanel : Panel
     {
         private readonly ToolTip tip;
-        private readonly Label title, about, fontNote, keepLabel, alphaLabel, alphaValue, angleLabel, layersLabel, help;
+        private readonly Label title, about, fontNote, keepLabel, alphaLabel, alphaValue, angleLabel, hueLabel, hueNote, layersLabel, help;
         private readonly List<Control> rows = new List<Control>();
 
         public readonly FontList FontBox;
-        public readonly FlatButton BoldButton, ItalicButton, Respace, Front, Brush, Remove, Everywhere, Extra;
-        public readonly NumberBox SizeBox, AngleBox;
+        public readonly FlatButton BoldButton, ItalicButton, Respace, Front, Brush, Remove, Everywhere, Extra, NewPicture;
+        public readonly NumberBox SizeBox, AngleBox, HueBox;
         public readonly Swatch Ink;
         public readonly Segments Keep;
         public readonly Tick FitWidth;
-        public readonly Slider Alpha;
+        public readonly Slider Alpha, Hue;
         public readonly LayerList Layers;
 
         public event Action<string> Pressed;
@@ -333,11 +333,18 @@ namespace SuaPdf.UI
             alphaLabel.Text = "Độ đậm";
             alphaValue = Say(Theme.Small, Theme.Dim);
             alphaValue.TextAlign = ContentAlignment.MiddleRight;
-            Alpha = new Slider("Độ đậm");
+            Alpha = new Slider("Độ đậm", 0, 100) { Value = 100 };
             Alpha.Sliding += delegate(int v) { alphaValue.Text = v + "%"; };
             angleLabel = Say(Theme.Small, Theme.Dim);
             angleLabel.Text = "Góc xoay";
             AngleBox = new NumberBox("Góc xoay", -360, 360, 1, "°");
+            hueLabel = Say(Theme.Small, Theme.Dim);
+            hueLabel.Text = "Góc màu (0° là màu gốc)";
+            hueNote = Say(Theme.Small, Theme.Dim);
+            Hue = new Slider("Thanh góc màu", -180, 180);
+            tip.SetToolTip(Hue, "Xoay mọi màu của ảnh quanh vòng màu. Dải màu cho biết màu chính của ảnh sẽ thành màu gì.");
+            HueBox = new NumberBox("Góc màu", -360, 360, 5, "°");
+            NewPicture = Button(Icon.Picture, "Thay ảnh…", "Đặt ảnh khác vào đúng chỗ của ảnh này", "picture");
             Respace = Button(Icon.Space, "Dàn lại chữ", "Trả khoảng cách giữa các chữ về tự nhiên, cho dòng bị phần mềm khác làm xô lệch", "respace");
             Front = Button(Icon.Front, "Đưa lên trên", "Đưa ra khỏi lớp phủ, lên trên mọi thứ khác", "front");
             Brush = Button(Icon.Brush, "Chép định dạng", "Lấy font, cỡ, màu và lề của dòng này áp cho các dòng khác", "brush");
@@ -350,7 +357,7 @@ namespace SuaPdf.UI
             Layers = new LayerList();
             Controls.Add(Layers);
             help = Say(Theme.Normal, Theme.Dim);
-            foreach (Control c in new Control[] { SizeBox, Ink, Keep, FitWidth, Alpha, AngleBox }) Controls.Add(c);
+            foreach (Control c in new Control[] { SizeBox, Ink, Keep, FitWidth, Alpha, AngleBox, Hue, HueBox }) Controls.Add(c);
         }
 
         private Label Say(Font font, Color color)
@@ -408,6 +415,26 @@ namespace SuaPdf.UI
             alphaValue.Text = Alpha.Value + "%";
         }
 
+        public void SetHue(double angle)
+        {
+            Hue.Value = (int)Math.Round(angle > 180 ? angle - 360 : angle < -180 ? angle + 360 : angle);
+            HueBox.Value = angle;
+        }
+
+        /// <summary>Why the colours cannot be turned.</summary>
+        public string HueNote { set { hueNote.Text = value; } }
+
+        /// <summary>The words below the heading, while something is being dragged.</summary>
+        public string Details
+        {
+            set
+            {
+                bool same = Theme.MeasureHeight(value, about.Font, about.Width) + Theme.Px(2) == about.Height;
+                about.Text = value;
+                if (!same) Arrange();
+            }
+        }
+
         [Flags]
         public enum Parts
         {
@@ -423,7 +450,9 @@ namespace SuaPdf.UI
             Everywhere = 256,
             Layers = 512,
             Help = 1024,
-            Extra = 2048
+            Extra = 2048,
+            Picture = 4096,
+            Hue = 8192
         }
 
         private Parts parts;
@@ -449,6 +478,19 @@ namespace SuaPdf.UI
             Put(title, x, y, w, Theme.Px(20));
             y += Theme.Px(21);
             y = PutText(about, x, y, w, true) + Theme.Px(8);
+            if (Has(Parts.Picture))
+            {
+                Put(NewPicture, x, y, w, h);
+                y += h + gap;
+            }
+            if (Has(Parts.Hue))
+            {
+                Put(hueLabel, x, y + Theme.Px(8), w - Theme.Px(100), Theme.Px(18));
+                Put(HueBox, x + w - Theme.Px(94), y, Theme.Px(94), h);
+                y += h + Theme.Px(2);
+                Put(Hue, x - Theme.Px(6), y, w + Theme.Px(12), Theme.Px(26));
+                y = PutText(hueNote, x, y + Theme.Px(26), w, true) + gap;
+            }
             bool font = Has(Parts.Font);
             if (font)
             {

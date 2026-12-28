@@ -12,7 +12,8 @@ namespace SuaPdf.UI
     /// <summary>What the mouse does on the page, what is drawn over it, and writing new text.</summary>
     internal sealed partial class MainForm
     {
-        private const int TurnHandle = 4;
+        /// <summary>The knob. Those before it are the corners and sides, in the order of <see cref="Stretching"/>.</summary>
+        private const int TurnHandle = Stretching.Handles;
         private Point lastClick = new Point(-99, -99);
         private ContextMenuStrip menu;
 
@@ -120,6 +121,7 @@ namespace SuaPdf.UI
             bool one = chosen.Count == 1, text = one && chosen[0].Line != null;
             if (menu != null) menu.Dispose();
             menu = new ContextMenuStrip { ShowImageMargin = false, Font = Theme.Normal };
+            if (one && IsPicture(chosen[0])) menu.Items.Add("Thay ảnh…", null, delegate { Guard(delegate { OnCommand("picture"); }); });
             if (text) menu.Items.Add("Sửa chữ", null, delegate { OpenLineBox(); });
             if (text) menu.Items.Add("Sao chép chữ", null, delegate { CopyText(); });
             if (text) menu.Items.Add("Chép định dạng cho dòng khác", null, delegate { Guard(delegate { OnCommand("brush"); }); });
@@ -170,6 +172,14 @@ namespace SuaPdf.UI
                 }
                 if (!wasChosen && chosen.Count == 1)
                 {
+                    if (IsPaper(model, chosen[0]))
+                    {
+                        // Dragging over it selects what is written there. To move it, it is clicked first.
+                        Deselect();
+                        drag = Drag.Area;
+                        canvas.Invalidate();
+                        return;
+                    }
                     // Dragging the words of a stamp means the stamp; to move only the words they are clicked first.
                     Layer whole = Picking.Whole(model, layers, chosen[0]);
                     if (whole != chosen[0]) Guard(delegate { Choose(model, whole, -2); });
@@ -183,6 +193,23 @@ namespace SuaPdf.UI
                 return;
             }
             line.Visible = false;
+            Guard(DragTo);
+        }
+
+        /// <summary>A colour or picture that lies under the whole page, like the picture of a scanned one.</summary>
+        private static bool IsPaper(PageModel m, Layer l)
+        {
+            if (l.Shape == null) return false;
+            RectD page = m.Page.Box, seen = l.Box.Bounds.Intersect(page);
+            return !seen.IsEmpty && seen.Width * seen.Height > 0.9 * page.Width * page.Height;
+        }
+
+        /// <summary>Shift and Alt take effect at once, not only when the mouse moves again.</summary>
+        private void Redrag(KeyEventArgs e)
+        {
+            if ((e.KeyCode != Keys.ShiftKey && e.KeyCode != Keys.Menu) || (drag != Drag.Move && drag != Drag.Scale && drag != Drag.Turn)) return;
+            // Alt alone would take the keyboard to the menu of the window.
+            e.Handled = true;
             Guard(DragTo);
         }
 
@@ -209,9 +236,8 @@ namespace SuaPdf.UI
             else if (drag == Drag.Scale)
             {
                 kind = "Đổi cỡ";
-                PointD fix = box[(corner + 2) % 4], d = box[corner] - fix;
-                double k = Math.Max(0.05, Math.Min(50, (dragged.At - fix).Dot(d) / Math.Max(1e-9, d.Dot(d))));
-                change.Move = Matrix.ScaleAt(k, fix);
+                change.Move = Stretching.By(chosen[0], corner, dragged.At - pressed.At, shift, out box);
+                if (chosen[0].Line == null) side.Details = About(box);
             }
             else
             {
@@ -223,7 +249,7 @@ namespace SuaPdf.UI
                 change.Move = Matrix.RotateAt(to - was, c);
                 side.AngleBox.Value = Math.Round(to > 180 ? to - 360 : to <= -180 ? to + 360 : to, 1);
             }
-            outlines = chosen.ConvertAll(delegate(Layer l) { return l.Box.Transform(change.Move); });
+            outlines = drag == Drag.Scale ? new List<Quad> { box } : chosen.ConvertAll(delegate(Layer l) { return l.Box.Transform(change.Move); });
             stale = true;
             if (!soon.Enabled) soon.Start();
             canvas.Invalidate();
@@ -242,7 +268,7 @@ namespace SuaPdf.UI
             if (h >= 0)
             {
                 SetHover(null, -1);
-                canvas.Cursor = h == TurnHandle ? Cursors.Hand : CornerCursor(h);
+                canvas.Cursor = h == TurnHandle ? Cursors.Hand : CursorFor(h);
                 return;
             }
             PageModel m = session.ModelIfReady(s.Page);
@@ -262,11 +288,14 @@ namespace SuaPdf.UI
             canvas.Invalidate();
         }
 
-        private Cursor CornerCursor(int h)
+        /// <summary>Points the way that a corner or side can be pulled.</summary>
+        private Cursor CursorFor(int h)
         {
-            PointF[] p = Frame(outlines[0]);
-            float dx = p[h].X - p[(h + 2) % 4].X, dy = p[h].Y - p[(h + 2) % 4].Y;
-            return Math.Abs(dx) > 2.4f * Math.Abs(dy) ? Cursors.SizeWE : Math.Abs(dy) > 2.4f * Math.Abs(dx) ? Cursors.SizeNS : dx * dy > 0 ? Cursors.SizeNWSE : Cursors.SizeNESW;
+            Quad f = OnScreen(outlines[0]);
+            PointD at = Stretching.Place(h), u = f.P1 - f.P0, v = f.P3 - f.P0;
+            PointD d = u * ((2 * at.X - 1) / Math.Max(1, u.Length)) + v * ((2 * at.Y - 1) / Math.Max(1, v.Length));
+            double x = Math.Abs(d.X), y = Math.Abs(d.Y);
+            return x > 2.4 * y ? Cursors.SizeWE : y > 2.4 * x ? Cursors.SizeNS : d.X * d.Y > 0 ? Cursors.SizeNWSE : Cursors.SizeNESW;
         }
 
         // ---------------------------------------------------------------- letting go
@@ -713,41 +742,54 @@ namespace SuaPdf.UI
         // ---------------------------------------------------------------- drawing over the page
 
         /// <summary>The box of something in client pixels, a little larger so that the letters stay free.</summary>
-        private PointF[] Frame(Quad q)
-        {
-            Quad c = q.Transform(canvas.ToClient(Page));
-            PointD u = c.P1 - c.P0, v = c.P3 - c.P0;
-            double lu = u.Length, lv = v.Length, out1 = Theme.Px(3);
-            u = lu < 1e-6 ? new PointD(1, 0) : u * (1 / lu);
-            v = lv < 1e-6 ? new PointD(-u.Y, u.X) : v * (1 / lv);
-            u = u * out1;
-            v = v * out1;
-            return new[] { ToF(c.P0 - u - v), ToF(c.P1 + u - v), ToF(c.P2 + u + v), ToF(c.P3 - u + v) };
-        }
+        private Quad OnScreen(Quad q) { return q.Transform(canvas.ToClient(Page)).Grow(Theme.Px(3)); }
+
+        private static PointF[] Corners(Quad q) { return new[] { ToF(q.P0), ToF(q.P1), ToF(q.P2), ToF(q.P3) }; }
 
         private static PointF ToF(PointD p) { return new PointF((float)p.X, (float)p.Y); }
 
-        /// <summary>The knob for turning, beyond the middle of the upper side.</summary>
-        private static PointF Knob(PointF[] f, out PointF foot)
+        /// <summary>
+        /// Where the selection can be taken hold of, by number. A handle that has no use, or that would be in the way
+        /// because the selection is so small on the screen, is missing.
+        /// </summary>
+        private Dictionary<int, PointD> Handles()
         {
-            foot = new PointF((f[2].X + f[3].X) / 2, (f[2].Y + f[3].Y) / 2);
-            float dx = f[3].X - f[0].X, dy = f[3].Y - f[0].Y, n = (float)Math.Max(1e-3, Math.Sqrt(dx * dx + dy * dy)), d = Theme.Px(20);
-            return new PointF(foot.X + dx / n * d, foot.Y + dy / n * d);
+            Dictionary<int, PointD> all = new Dictionary<int, PointD>();
+            if (chosen.Count != 1 || outlines.Count != 1 || writing != null || Locked) return all;
+            Quad f = OnScreen(outlines[0]);
+            Matrix unit = f.FromUnit;
+            double wide = (f.P1 - f.P0).Length, high = (f.P3 - f.P0).Length, least = Math.Min(wide, high);
+            // Letters do not get distorted. A rule has hardly any room for more than its two ends.
+            bool text = chosen[0].Line != null, rule = !text && least < Theme.Px(14) && Math.Max(wide, high) >= Theme.Px(28);
+            for (int i = 0; i < Stretching.Handles; i++)
+            {
+                double side = i % 2 == 0 ? wide : high;
+                if (i < Stretching.Corners ? !rule : rule ? side == least : !text && side >= Theme.Px(30)) all[i] = unit.Apply(Stretching.Place(i));
+            }
+            // An annotation is always upright.
+            if (text || chosen[0].Shape.Kind != ShapeKind.Annotation) all[TurnHandle] = (f.P2 + f.P3) * 0.5 + (f.P3 - f.P0) * (Theme.Px(20) / Math.Max(1e-3, high));
+            return all;
         }
-
-        private bool HasHandles { get { return chosen.Count == 1 && outlines.Count == 1 && writing == null && !Locked; } }
 
         private int HandleAt(Point p)
         {
-            if (!HasHandles) return -1;
-            PointF[] f = Frame(outlines[0]);
-            PointF foot, knob = Knob(f, out foot);
-            float r = Theme.Px(8);
-            if (Math.Abs(p.X - knob.X) <= r && Math.Abs(p.Y - knob.Y) <= r) return TurnHandle;
-            r = Theme.Px(6);
-            for (int i = 0; i < 4; i++)
-                if (Math.Abs(p.X - f[i].X) <= r && Math.Abs(p.Y - f[i].Y) <= r) return i;
-            return -1;
+            Dictionary<int, PointD> all = Handles();
+            if (all.Count == 0) return -1;
+            Quad f = OnScreen(outlines[0]);
+            // Between the corners of something small there has to be room left to take hold of the thing itself.
+            double small = Math.Min((f.P1 - f.P0).Length, (f.P3 - f.P0).Length), near = double.MaxValue;
+            // Other lines are close to a line of text, and a click there has to reach them.
+            double most = Theme.Px(chosen[0].Line != null ? 6 : 8);
+            double reach = all.ContainsKey(0) ? Math.Min(most, Math.Max(Theme.Px(3), small / 3)) : Theme.Px(6);
+            int best = -1;
+            foreach (KeyValuePair<int, PointD> h in all)
+            {
+                double d = Math.Max(Math.Abs(p.X - h.Value.X), Math.Abs(p.Y - h.Value.Y));
+                if (d > (h.Key == TurnHandle ? Theme.Px(8) : reach) || d >= near) continue;
+                near = d;
+                best = h.Key;
+            }
+            return best;
         }
 
         private void PaintOver(Graphics g)
@@ -774,8 +816,8 @@ namespace SuaPdf.UI
                 Color c = under ? Theme.Under : Theme.Accent;
                 using (Pen p = new Pen(c, Theme.Scale * 1.3f))
                 {
-                    foreach (Quad q in outlines) g.DrawPolygon(p, Frame(q));
-                    if (HasHandles) DrawHandles(g, p, Frame(outlines[0]));
+                    foreach (Quad q in outlines) g.DrawPolygon(p, Corners(OnScreen(q)));
+                    DrawHandles(g, p);
                 }
             }
             if (guides.Count > 0 && Page >= 0)
@@ -793,18 +835,23 @@ namespace SuaPdf.UI
             g.SmoothingMode = SmoothingMode.Default;
         }
 
-        private static void DrawHandles(Graphics g, Pen p, PointF[] f)
+        private void DrawHandles(Graphics g, Pen p)
         {
-            PointF foot, knob = Knob(f, out foot);
-            g.DrawLine(p, foot, knob);
-            float r = Theme.Px(3.5), k = Theme.Px(5);
-            foreach (PointF c in f)
+            foreach (KeyValuePair<int, PointD> h in Handles())
             {
+                PointF c = ToF(h.Value);
+                float r = Theme.Px(h.Key == TurnHandle ? 5 : 3.5);
+                if (h.Key == TurnHandle)
+                {
+                    Quad f = OnScreen(outlines[0]);
+                    g.DrawLine(p, ToF((f.P2 + f.P3) * 0.5), c);
+                    g.FillEllipse(Brushes.White, c.X - r, c.Y - r, 2 * r, 2 * r);
+                    g.DrawEllipse(p, c.X - r, c.Y - r, 2 * r, 2 * r);
+                    continue;
+                }
                 g.FillRectangle(Brushes.White, c.X - r, c.Y - r, 2 * r, 2 * r);
                 g.DrawRectangle(p, c.X - r, c.Y - r, 2 * r, 2 * r);
             }
-            g.FillEllipse(Brushes.White, knob.X - k, knob.Y - k, 2 * k, 2 * k);
-            g.DrawEllipse(p, knob.X - k, knob.Y - k, 2 * k, 2 * k);
         }
 
         private void Welcome(Graphics g)

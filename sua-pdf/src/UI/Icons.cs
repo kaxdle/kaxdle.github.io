@@ -9,7 +9,7 @@ namespace SuaPdf.UI
     internal enum Icon
     {
         None, Open, Save, Undo, Redo, Edit, AddText, Cover, Erase, See, Brush, Minus, Plus, FitWidth, Previous, Next, Delete, Front, Check, Cross,
-        KeepAuto, KeepStart, KeepCenter, KeepEnd, KeepBoth, Info, Warning, Lock, Picture, Box, Letter, Group, Stamp, Down, Pages, Space, Rotate, Mark
+        KeepAuto, KeepStart, KeepCenter, KeepEnd, KeepBoth, Info, Warning, Lock, Picture, Box, Letter, Group, Stamp, Down, Left, Right, Pages, Space, Rotate, Mark
     }
 
     /// <summary>
@@ -36,6 +36,8 @@ namespace SuaPdf.UI
             { Icon.Previous, "M 6 14.5 L 12 8.5 L 18 14.5" },
             { Icon.Next, "M 6 9.5 L 12 15.5 L 18 9.5" },
             { Icon.Down, "M 7.5 10 L 12 14.5 L 16.5 10" },
+            { Icon.Left, "M 14 7.5 L 9.5 12 L 14 16.5" },
+            { Icon.Right, "M 10 7.5 L 14.5 12 L 10 16.5" },
             { Icon.Delete, "M 4 7 L 20 7 M 9 7 L 9 4 L 15 4 L 15 7 M 6 7 L 7 20 L 17 20 L 18 7 M 10 11 L 10 16 M 14 11 L 14 16" },
             { Icon.Front, "M 15 9 L 15 4 L 4 4 L 4 15 L 9 15 R 9 9 11 11 M 12 14.5 L 14.5 12 L 17 14.5 M 14.5 12 L 14.5 17" },
             { Icon.Check, "M 5 12.5 L 10 17.5 L 19.5 7" },

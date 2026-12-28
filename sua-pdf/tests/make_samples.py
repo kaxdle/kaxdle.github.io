@@ -108,6 +108,79 @@ def watermark():
     c.save()
 
 
+def pictures():
+    """Pictures in every form that a page can have them, all with an F that shows which side is up, and frames to stretch."""
+    import colorsys
+
+    def scene(w, h, mode="RGB"):
+        im = Image.new("RGB", (w, h))
+        for y in range(h):
+            for x in range(w):
+                r, g, b = colorsys.hsv_to_rgb(x / w, 1 - 0.8 * y / h, 0.95)
+                im.putpixel((x, y), (round(r * 255), round(g * 255), round(b * 255)))
+        d, u = ImageDraw.Draw(im), h // 8
+        for box in ((2, 1, 3, 7), (2, 1, 6, 2), (2, 3, 5, 4)):
+            d.rectangle([box[0] * u, box[1] * u, box[2] * u - 1, box[3] * u - 1], fill=(40, 40, 40))
+        return im.convert(mode)
+
+    def jpeg(im):
+        o = io.BytesIO()
+        im.save(o, "JPEG", quality=88)
+        return o.getvalue()
+
+    stream = lambda d, b: b"<<" + d + b"/Length %d>>\nstream\n" % len(b) + b + b"\nendstream"
+    image = lambda im, space, more, b: stream(b"/Type/XObject/Subtype/Image/Width %d/Height %d/ColorSpace%s/BitsPerComponent 8%s" % (im.size + (space, more)), b)
+    flat = lambda im, space, more=b"": image(im, space, b"/Filter/FlateDecode" + more, zlib.compress(im.tobytes(), 9))
+    photo, plain, cmyk, gray = scene(160, 100), scene(64, 40), scene(80, 50, "CMYK"), scene(64, 40, "L")
+    round_mask = Image.new("L", (64, 40), 0)
+    ImageDraw.Draw(round_mask).ellipse([4, 4, 59, 35], fill=255)
+    few = plain.quantize(32)
+    palette = bytes(few.getpalette()[:96])
+    stencil = scene(64, 40, "L").point(lambda v: 255 if v > 60 else 0).convert("1")
+    form = lambda d, b: stream(b"/Type/XObject/Subtype/Form/BBox[0 0 80 50]" + d, b)
+    extra = [
+        image(photo, b"/DeviceRGB", b"/Filter/DCTDecode", jpeg(photo)),
+        flat(plain, b"/DeviceRGB", b"/SMask 7 0 R"),
+        flat(round_mask, b"/DeviceGray"),
+        image(cmyk, b"/DeviceCMYK", b"/Filter/DCTDecode/Decode[1 0 1 0 1 0 1 0]", jpeg(cmyk)),
+        flat(few, b"[/Indexed/DeviceRGB 31<" + palette.hex().encode() + b">]"),
+        flat(gray, b"/DeviceGray"),
+        flat(plain, b"/DeviceRGB", b"/Mask[35 45 35 45 35 45]"),
+        stream(b"/Type/XObject/Subtype/Image/Width 64/Height 40/ImageMask true/BitsPerComponent 1", stencil.tobytes()),
+        form(b"/Resources<</XObject<</In 5 0 R>>>>", b"0.9 g 0 0 80 50 re f q 70 0 0 40 5 5 cm /In Do Q"),
+        # no resources of its own: it uses those of the page
+        form(b"", b"q 80 0 0 50 0 0 cm /Ro Do Q"),
+    ]
+    use = b"<</XObject<</Ph 5 0 R/So 6 0 R/Cm 8 0 R/Ix 9 0 R/Gy 10 0 R/Ke 11 0 R/St 12 0 R/Fo 13 0 R/Bo 14 0 R/Ro 6 0 R/Ph2 5 0 R>>" + HELV[2:]
+    small = plain.resize((16, 10))
+    content = b"""0.93 0.96 1 rg 0 0 420 595 re f 0 g
+BT /F1 11 Tf 20 570 Td (Photo, transparent, printing colours, few colours) Tj 0 -100 Td (Grey, one colour left out, painted with a colour, inside of a form) Tj
+0 -100 Td (Turned, mirrored, standing on its side, written into the page) Tj 0 -110 Td (Cropped by a box, by a circle, by a turned box, in a borrowed form) Tj 0 -110 Td (Frames) Tj ET
+q 80 0 0 50 20 510 cm /Ph Do Q
+q 80 0 0 50 120 510 cm /So Do Q
+q 80 0 0 50 220 510 cm /Cm Do Q
+q 80 0 0 50 320 510 cm /Ix Do Q
+q 80 0 0 50 20 410 cm /Gy Do Q
+q 80 0 0 50 120 410 cm /Ke Do Q
+q 0.1 0.4 0.7 rg 80 0 0 50 220 410 cm /St Do Q
+q 1 0 0 1 320 410 cm /Fo Do Q
+q 69.28 40 -25 43.3 45 290 cm /Ph2 Do Q
+q -80 0 0 50 200 300 cm /Ph2 Do Q
+q 0 80 -50 0 290 290 cm /Ph2 Do Q
+q 80 0 0 50 320 300 cm
+BI /W 16 /H 10 /CS /RGB /BPC 8 ID """ + small.tobytes() + b""" EI Q
+q 40 205 40 30 re W n 80 0 0 50 20 190 cm /Ph2 Do Q
+q 185 215 m 185 228.8 173.8 240 160 240 c 146.2 240 135 228.8 135 215 c 135 201.2 146.2 190 160 190 c 173.8 190 185 201.2 185 215 c W n 80 0 0 50 120 190 cm /Ph2 Do Q
+q 260 185 m 300 215 l 260 245 l 220 215 l h W n 80 0 0 50 220 190 cm /Ph2 Do Q
+q 1 0 0 1 320 190 cm /Bo Do Q
+0.7 0.1 0.1 RG 4 w 24 84 72 42 re S
+q 0.866 0.5 -0.5 0.866 150 80 cm 0 0.5 0 RG 3 w 1 0.95 0.7 rg 0 0 70 30 re B Q
+0 0 0.6 RG 1.5 w [6 3] 0 d 230 90 m 300 90 l S [] 0 d
+0.3 w 2 J 320 80 m 340 130 360 60 390 120 c S
+"""
+    raw_pdf("anh.pdf", content, use, extra, box=b"[0 0 420 595]")
+
+
 def raw_pdf(name, content, resources, extra=(), page_extra=b"", box=b"[0 0 400 300]"):
     """Hand written file for operators that generators rarely emit."""
     objs = [
@@ -412,6 +485,7 @@ if __name__ == "__main__":
     page_rotation()
     columns()
     browser()
+    pictures()
     variants()
     for n in sorted(os.listdir(OUT)):
         print("%8d %s" % (os.path.getsize(os.path.join(OUT, n)), n))

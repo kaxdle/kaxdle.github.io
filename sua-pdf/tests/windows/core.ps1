@@ -4,7 +4,7 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 $bad = 0
 foreach ($f in Get-ChildItem $Samples -Filter *.pdf) {
     $env:PASSWORD = if ($f.BaseName -eq 'mahoa-aes256') { 'mo' } else { '' }
-    foreach ($c in 'edit', 'rewrite', 'shapes', 'broken', 'session', 'letters') {
+    foreach ($c in 'edit', 'rewrite', 'shapes', 'pictures', 'broken', 'session', 'letters') {
         $log = Join-Path $Out "$($f.BaseName)-$c.txt"
         & $Tests $c $f.FullName > $log 2>&1
         $code = $LASTEXITCODE
