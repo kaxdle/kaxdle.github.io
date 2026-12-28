@@ -8,6 +8,8 @@ Không cần cài đặt, không cần mạng. Dành cho Windows 10 (kể cả b
 
 Lần đầu mở, Windows có thể hiện bảng xanh "Windows protected your PC" vì chương trình chưa mua chứng thư số.
 Bấm "More info" rồi "Run anyway". Đây là nhắc nhở cho mọi chương trình ít người dùng, không phải báo có virus.
+Muốn bảng này không hiện: trước khi giải nén, bấm chuột phải vào file zip, chọn Properties, đánh dấu Unblock, bấm OK.
+Riêng Windows 11 đang bật "Smart App Control" thì chặn hẳn mọi chương trình chưa ký số.
 
 Sửa chữ
 -------
@@ -38,6 +40,7 @@ Thêm chữ, che và xoá
 --------------------
 - "Thêm chữ": bấm vào chỗ muốn viết rồi gõ. Enter xuống dòng, Ctrl+Enter để xong.
 - "Che vùng": kéo một khung để che bằng màu nền xung quanh. Thứ bên dưới vẫn còn trong file.
+  Bấm "Viết chữ" ngay sau đó để viết thay vào chỗ vừa che, cỡ và màu lấy theo chữ cũ.
 - "Xoá chữ trong vùng": kéo một khung để xoá hẳn chữ nằm trong đó.
 
 Trang quét (ảnh chụp)
@@ -48,6 +51,10 @@ Trang quét (ảnh chụp)
 Lưu
 ---
 Lần đầu lưu, chương trình hỏi ghi đè hay lưu thành file mới. File mới được đọc kiểm tra lại trước khi thay file cũ.
+
+Nếu Windows không cho lưu vào Documents hay Desktop: mục "Controlled folder access" của Windows Security đang bật.
+Lưu vào thư mục khác, hoặc vào Windows Security > Virus & threat protection > Ransomware protection >
+Allow an app through Controlled folder access rồi thêm SuaPDF.exe.
 
 Phím tắt
 --------

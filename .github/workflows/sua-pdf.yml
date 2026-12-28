@@ -55,13 +55,17 @@ jobs:
       - name: Core tests
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\core.ps1 -Tests out\csc\Tests.exe -Samples tests\samples -Out out\core
 
-      - name: Mouse and keyboard, with Defender watching
+      - name: Defender as on a PC at home
         if: success() || failure()
         run: |
-          Set-MpPreference -DisableRealtimeMonitoring $false -DisableBehaviorMonitoring $false -DisableIOAVProtection $false -ErrorAction Continue
-          "Defender watches: $((Get-MpComputerStatus).RealTimeProtectionEnabled)"
-          powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\ui.ps1 -Exe out\app\SuaPDF\SuaPDF.exe -Samples tests\samples -Out out\ui -Tests out\csc\Tests.exe -Other out\csc\SuaPDF.exe
-          exit $LASTEXITCODE
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\watch.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Explorer marks what it unpacks from a downloaded file like this.
+          Get-ChildItem out\app\SuaPDF -File | ForEach-Object { Set-Content $_.FullName -Stream Zone.Identifier -Value '[ZoneTransfer]', 'ZoneId=3' }
+
+      - name: Mouse and keyboard, with Defender watching
+        if: success() || failure()
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\ui.ps1 -Exe out\app\SuaPDF\SuaPDF.exe -Samples tests\samples -Out out\ui -Tests out\csc\Tests.exe -Other out\csc\SuaPDF.exe
 
       - name: Defender scan
         if: always()

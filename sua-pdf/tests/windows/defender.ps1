@@ -4,6 +4,10 @@ $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
 & $mp -SignatureUpdate | Select-Object -Last 3
 Get-MpComputerStatus | Format-List AMServiceEnabled, AntivirusEnabled, RealTimeProtectionEnabled, BehaviorMonitorEnabled, AMEngineVersion, AntivirusSignatureVersion, AntivirusSignatureLastUpdated
 $bad = 0
+# What it said while the program was running; the test files do not count.
+$said = @(Get-MpThreatDetection | Where-Object { "$($_.Resources)" -notmatch 'watch\.txt|control\.txt' })
+"Reports about anything but the test file: $($said.Count)"
+if ($said) { $bad++; $said | Format-List ThreatID, Resources, InitialDetectionTime, ProcessName }
 foreach ($p in $Paths -split ',') {
     $full = (Resolve-Path $p).Path
     $o = & $mp -Scan -ScanType 3 -File $full -DisableRemediation
@@ -18,6 +22,4 @@ Set-MpPreference -DisableRealtimeMonitoring $true
 "exit $LASTEXITCODE  for the test file (2 means that Defender finds things)"
 if ($LASTEXITCODE -ne 2) { 'The scanner did not find the test file, so the results above mean nothing.'; $bad++ }
 Remove-Item $control -ErrorAction SilentlyContinue
-'Everything Defender has reported on this machine:'
-Get-MpThreatDetection | Format-List ThreatID, Resources, InitialDetectionTime, ProcessName
 exit [Math]::Min($bad, 1)

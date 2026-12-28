@@ -228,6 +228,47 @@ public static class Ui
         Thread.Sleep(400);
     }
 
+    /// <summary>Drags a file out of another window and drops it on the program, as one does from a folder.</summary>
+    public static string Drop(string file, int x, int y)
+    {
+        System.Windows.Forms.Form f = null;
+        string done = "nothing";
+        ManualResetEvent ready = new ManualResetEvent(false);
+        Thread t = new Thread(delegate()
+        {
+            f = new System.Windows.Forms.Form { StartPosition = System.Windows.Forms.FormStartPosition.Manual, Bounds = new Rectangle(760, 540, 200, 150), TopMost = true, ShowInTaskbar = false };
+            f.MouseDown += delegate
+            {
+                System.Windows.Forms.DataObject d = new System.Windows.Forms.DataObject(System.Windows.Forms.DataFormats.FileDrop, new[] { file });
+                done = f.DoDragDrop(d, System.Windows.Forms.DragDropEffects.Copy | System.Windows.Forms.DragDropEffects.Move | System.Windows.Forms.DragDropEffects.Link).ToString();
+            };
+            f.Shown += delegate { ready.Set(); };
+            System.Windows.Forms.Application.Run(f);
+        });
+        t.SetApartmentState(ApartmentState.STA);
+        t.Start();
+        ready.WaitOne(8000);
+        Thread.Sleep(500);
+        Point to = At(x, y);
+        SetCursorPos(860, 640);
+        Mouse(1, 0);
+        Thread.Sleep(200);
+        Mouse(2, 0);
+        Thread.Sleep(300);
+        for (int i = 1; i <= 10; i++)
+        {
+            SetCursorPos(860 + (to.X - 860) * i / 10, 640 + (to.Y - 640) * i / 10);
+            Mouse(1, 0);
+            Thread.Sleep(60);
+        }
+        Thread.Sleep(300);
+        Mouse(4, 0);
+        Thread.Sleep(1200);
+        f.Invoke((System.Windows.Forms.MethodInvoker)delegate { f.Close(); });
+        t.Join(3000);
+        return "  dropped: " + done;
+    }
+
     public static void Close() { PostMessage(Window, 0x10, IntPtr.Zero, IntPtr.Zero); Thread.Sleep(800); }
 
     public static void Shot(string file)
@@ -251,8 +292,11 @@ function Start-App([string]$sample, [string]$as, [double]$width = 420, [double]$
     $script:file = ''; $script:pageWidth = $width; $script:pageHeight = $height
     if ($sample) { $script:file = Join-Path (Resolve-Path $folder).Path $as; Copy-Item (Join-Path $Samples $sample) $script:file -Force }
     $clock = [Diagnostics.Stopwatch]::StartNew()
-    $script:p = if ($file) { Start-Process $program -ArgumentList "`"$file`"" -PassThru } else { Start-Process $program -PassThru }
-    for ($i = 0; $i -lt 150 -and $p.MainWindowHandle -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 100; $p.Refresh() }
+    # Not through the shell, which would first ask about files from the internet.
+    $start = New-Object Diagnostics.ProcessStartInfo (Resolve-Path $program).Path, $(if ($file) { "`"$file`"" } else { '' })
+    $start.UseShellExecute = $false
+    $script:p = [Diagnostics.Process]::Start($start)
+    for ($i = 0; $i -lt 600 -and $p.MainWindowHandle -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 100; $p.Refresh() }
     $ready = $clock.ElapsedMilliseconds
     Start-Sleep -Milliseconds 1200
     $size = [Ui]::Arrange($p.MainWindowHandle, 1008, 725)
@@ -474,6 +518,16 @@ Try-Part 'open' {
     [Ui]::Press($ENTER)
     Start-Sleep -Milliseconds 700
     Shot 'open-done'
+    Stop-App
+}
+Try-Part 'drop' {
+    Start-App '' 'drop'
+    $script:file = Join-Path (Resolve-Path $Out).Path 'tha-file.pdf'
+    Copy-Item (Join-Path $Samples 'chu-cheo.pdf') $file -Force
+    [Ui]::Drop($file, 300, 300)
+    $p.Refresh()
+    if ($p.MainWindowTitle -notlike 'tha-file.pdf*') { throw "The dropped file is not open; the title is '$($p.MainWindowTitle)'" }
+    Shot 'dropped'
     Stop-App
 }
 Try-Part 'font and save as' {

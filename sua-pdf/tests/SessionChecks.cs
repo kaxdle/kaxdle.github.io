@@ -188,13 +188,14 @@ namespace SuaPdf.Tests
                 {
                     Cluster k = l.Clusters[i];
                     double tenth = (k.S1 - k.S0) / 10;
-                    // Where letters overlap, the edge of another one may be nearer.
+                    // Where letters overlap, the edge of another one may be nearer. The end of the letter before is the same place in the text.
+                    double click = k.S0 + tenth, near = tenth + 0.011 * l.Size;
                     bool alone = tenth > 0.01;
                     for (int j = 0; j < l.Clusters.Count; j++)
-                        if (j != i) alone &= Math.Min(Math.Abs(l.Clusters[j].S0 - k.S0 - tenth), Math.Abs(l.Clusters[j].S1 - k.S0 - tenth)) > 0.99 * tenth;
+                        if (j != i) alone &= Math.Abs(l.Clusters[j].S0 - click) > near && (j == i - 1 || Math.Abs(l.Clusters[j].S1 - click) > near);
                     if (alone)
                     {
-                        int left = Picking.CaretFor(l, l.At(k.S0 + tenth, 0));
+                        int left = Picking.CaretFor(l, l.At(click, 0));
                         Expect(Math.Abs(l.CaretAt(left) - k.S0) < Math.Abs(tenth) * 5, "page {0}: a click before '{1}' in '{2}' puts the caret at {3} instead of {4}", page, k.Text, l.Text, left, pos);
                     }
                     pos += k.Text.Length;
