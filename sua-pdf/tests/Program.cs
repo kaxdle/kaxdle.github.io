@@ -27,6 +27,17 @@ namespace SuaPdf.Tests
                             using (System.Drawing.Bitmap b = Checks.Draw(d, d.Pages[int.Parse(args[2])])) b.Save(args[3], System.Drawing.Imaging.ImageFormat.Png);
                             return 0;
                         }
+                    case "xray":
+                        {
+                            PdfDocument d = PdfDocument.Load(File.ReadAllBytes(args[1]));
+                            PageModel m = PageParser.Parse(d, d.Pages[int.Parse(args[2])]);
+                            double w, h;
+                            m.Page.DisplaySize(out w, out h);
+                            System.Drawing.Size full = new System.Drawing.Size((int)(w * 1.5), (int)(h * 1.5));
+                            using (Render.PagePicture p = new Render.PagePicture(PdfWriter.BuildPage(d, m.Page), PageEditor.TextOnly(m, 0xD9480F, 0x1D4ED8)))
+                            using (System.Drawing.Bitmap b = p.Draw(full, new System.Drawing.Rectangle(System.Drawing.Point.Empty, full))) b.Save(args[3], System.Drawing.Imaging.ImageFormat.Png);
+                            return 0;
+                        }
                     case "edit":
                         return EditChecks.Run(args[1], args.Length > 2 ? int.Parse(args[2]) : 2, args.Length > 3 ? args[3] : null);
                     case "content":
@@ -60,6 +71,21 @@ namespace SuaPdf.Tests
                                 }
                             Console.WriteLine("{0}: {1} lines, {2} problems", Path.GetFileName(args[1]), lines, bad);
                             return bad == 0 ? 0 : 1;
+                        }
+                    case "fonts":
+                        {
+                            // Which installed font would stand in for each font of the file.
+                            PdfDocument d = PdfDocument.Load(File.ReadAllBytes(args[1]));
+                            HashSet<string> seen = new HashSet<string>();
+                            for (int i = 0; i < d.Pages.Count && i < 5; i++)
+                                foreach (TextOp t in PageParser.Parse(d, d.Pages[i]).Texts)
+                                {
+                                    PdfFont f = t.State.Font;
+                                    if (!seen.Add(f.Name) || f.Vertical) continue;
+                                    FontFace same = EditChecks.Library.FindSame(f), near = EditChecks.Library.FindSimilar(f, "Aa");
+                                    Console.WriteLine("font {0}{1}{2}{3}{4} -> {5} | {6}", f.Name, f.Serif ? " serif" : "", f.Fixed ? " fixed" : "", f.Bold ? " bold" : "", f.Italic ? " italic" : "", same == null ? "-" : same.ToString(), near);
+                                }
+                            return 0;
                         }
                     case "bench":
                         return Bench(args[1], args.Length > 2 ? int.Parse(args[2]) : 3);
@@ -162,7 +188,7 @@ namespace SuaPdf.Tests
                 if (k == "like")
                 {
                     TextLine o = m.Lines.Find(x => x.Text.Contains(v));
-                    c.TakeFormat(m, l, o);
+                    c.TakeFormat(m, l, m, o);
                 }
                 if (k == "fit") c.FitWidth = true;
                 if (k == "delete") delete = true;

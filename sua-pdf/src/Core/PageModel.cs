@@ -328,6 +328,16 @@ namespace SuaPdf.Core
             return false;
         }
 
+        /// <summary>True for the same picture, box or stamp in the same place of another page.</summary>
+        public bool Repeats(ShapeItem o)
+        {
+            const double near = 1.5;
+            return Kind == o.Kind && Fill == o.Fill && Stroke == o.Stroke && PixelWidth == o.PixelWidth && PixelHeight == o.PixelHeight
+                && (Kind != ShapeKind.Path || !Fill || State.Fill.Argb == o.State.Fill.Argb)
+                && Math.Abs(Bounds.X0 - o.Bounds.X0) < near && Math.Abs(Bounds.Y0 - o.Bounds.Y0) < near && Math.Abs(Bounds.X1 - o.Bounds.X1) < near && Math.Abs(Bounds.Y1 - o.Bounds.Y1) < near
+                && (Content == null ? 0 : Content.ChildForms) == (o.Content == null ? 0 : o.Content.ChildForms);
+        }
+
         private static double Distance(PointD p, PointD a, PointD b)
         {
             PointD d = b - a;
@@ -348,6 +358,9 @@ namespace SuaPdf.Core
     {
         public PdfDocument Doc;
         public PdfPage Page;
+
+        /// <summary>State of the page this was read from; see <see cref="EditSession"/>.</summary>
+        public int Version;
         public Container Root;
         public readonly List<Container> Containers = new List<Container>();
         public readonly List<TextOp> Texts = new List<TextOp>();
@@ -382,6 +395,33 @@ namespace SuaPdf.Core
                 }
             }
             return r;
+        }
+
+        /// <summary>Every font that text on the page uses, in order of appearance.</summary>
+        public List<DocFont> UsedFonts()
+        {
+            List<DocFont> r = new List<DocFont>();
+            foreach (TextOp t in Texts)
+            {
+                DocFont f = t.Hidden || !Replaceable(t.State.Font) ? null : FontOf(t);
+                if (f != null && !r.Contains(f)) r.Add(f);
+            }
+            return r;
+        }
+
+        /// <summary>The bold, italic or plain sibling of a font, if the page has it with every character of a text.</summary>
+        public DocFont Variant(PdfFont font, bool bold, bool italic, string text)
+        {
+            string key = FontLibrary.BaseKey(font.Name);
+            if (key.Length == 0) return null;
+            foreach (DocFont f in UsedFonts())
+            {
+                if (f.Font.Bold != bold || f.Font.Italic != italic || FontLibrary.BaseKey(f.Font.Name) != key) continue;
+                bool all = true;
+                foreach (string c in LineLayout.Characters(LineLayout.Clean(text))) all &= c == " " || f.Font.Encode(c) != null;
+                if (all) return f;
+            }
+            return null;
         }
 
         /// <summary>The font an operator uses, for use elsewhere.</summary>

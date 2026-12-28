@@ -316,14 +316,39 @@ namespace SuaPdf.Core
 
         private void ReadStyle(PdfDict descriptor, int flags)
         {
-            Bold = Has(Name, "Bold") || Has(Name, "Black") || Has(Name, "Heavy") || Has(Name, "Demi") || (flags & (1 << 18)) != 0
+            Bold = Has(Name, "Bold") || Has(Name, "Black") || Has(Name, "Heavy") || Has(Name, "Demi") || Name.EndsWith("-Medi", StringComparison.Ordinal)
+                || Name.EndsWith("-MediItal", StringComparison.Ordinal) || Name.StartsWith("CMBX", StringComparison.Ordinal) || (flags & (1 << 18)) != 0
                 || (descriptor != null && doc.GetNum(descriptor, "FontWeight", 400) >= 600);
-            Italic = Has(Name, "Italic") || Has(Name, "Oblique") || (flags & 64) != 0
+            Italic = Has(Name, "Italic") || Has(Name, "Oblique") || Name.EndsWith("Ital", StringComparison.Ordinal) || (flags & 64) != 0
                 || (descriptor != null && Math.Abs(doc.GetNum(descriptor, "ItalicAngle", 0)) > 1);
-            Fixed = (flags & 1) != 0 || Has(Name, "Courier") || Has(Name, "Mono") || Has(Name, "Consolas");
-            Serif = (flags & 2) != 0 || Has(Name, "Times") || Has(Name, "VnTime") || Has(Name, "Serif") || Has(Name, "Roman") || Has(Name, "Georgia") || Has(Name, "Cambria") || Has(Name, "Garamond");
-            if (Has(Name, "Sans") || Has(Name, "Arial") || Has(Name, "Helvetica")) Serif = false;
+            Fixed = (flags & 1) != 0 || Has(Name, "Courier") || Has(Name, "Mono") || Has(Name, "Consol");
+            bool? serif = HasSerifName(Name);
+            if (serif == null && trueType != null) serif = trueType.Serif;
+            Serif = serif ?? (flags & 2) != 0;
+            if (serif != null || Fixed || trueType == null) return;
+            // Many files do not say. A lower case l is a plain bar in one kind of font and has feet in the other.
+            FontChar[] l = Italic ? null : Encode("l");
+            RectD box;
+            if (l == null || !trueType.GlyphBox(IsComposite ? Gid(encoding.Cid(l[0].Code)) : SimpleGid(l[0].Code), out box) || box.Height <= 0) return;
+            double k = box.Width / box.Height;
+            if (k < (Bold ? 0.25 : 0.2)) Serif = false;
+            else if (k > (Bold ? 0.36 : 0.28)) Serif = true;
         }
+
+        /// <summary>What a typeface name says about serifs; null when it says nothing.</summary>
+        internal static bool? HasSerifName(string name)
+        {
+            foreach (string s in SansNames)
+                if (Has(name, s)) return false;
+            foreach (string s in SerifNames)
+                if (Has(name, s)) return true;
+            return null;
+        }
+
+        private static readonly string[] SerifNames = { "Times", "VnTime", "Serif", "Roman", "Georgia", "Cambria", "Garamond", "NimbusRom", "Termes", "Minion",
+            "Palatino", "Pagella", "Bookman", "Schoolbook", "Baskerville", "Caslon", "Bodoni", "Didot", "Charter", "CMR", "CMBX", "CMTI", "CMCSC", "SFRM", "SimSun", "Mincho", "Song", "Constantia" };
+        private static readonly string[] SansNames = { "Sans", "Arial", "Helvetica", "Gothic", "Grotesk", "Myriad", "Futura", "Univers", "Verdana", "Tahoma", "Calibri", "Segoe",
+            "Aptos", "Trebuchet", "Roboto", "Inter", "Lato", "Montserrat", "Poppins", "YaHei", "SimHei", "HeiTi", "Consolas", "LucidaConsole", "Lucida Console", "VnArial", "CMSS" };
 
         private void ReadHeights(PdfDict descriptor)
         {
@@ -606,7 +631,7 @@ namespace SuaPdf.Core
             if (!IsEmbedded)
             {
                 if (IsComposite) return toUnicode != null;
-                return names[code] != null && (widths == null ? SimpleWidth(code) > 0 : Listed(code) || FontData.Widths["Helvetica"].ContainsKey(names[code]));
+                return names[code] != null && (widths == null ? SimpleWidth(code) > 0 : Listed(code));
             }
             if (IsComposite)
             {

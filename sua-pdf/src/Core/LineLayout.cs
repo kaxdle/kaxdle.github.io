@@ -43,11 +43,12 @@ namespace SuaPdf.Core
         /// Gives a line the look of another one, and its place too when it is only slightly out of line:
         /// the way to repair text that another program has set in a different font.
         /// </summary>
-        public void TakeFormat(PageModel m, TextLine line, TextLine like)
+        /// <param name="from">Page of the line to copy from; it may be another one.</param>
+        public void TakeFormat(PageModel m, TextLine line, PageModel from, TextLine like)
         {
-            Edge edge = Alignment.Guess(m, like);
+            Edge edge = Alignment.Guess(from, like);
             Text = Text ?? line.Text;
-            Own = m.FontOf(like.First);
+            Own = from.FontOf(like.First);
             Font = null;
             Scale = like.Size / line.Size;
             Color = like.Color.Argb & 0xFFFFFF;

@@ -26,7 +26,8 @@ namespace SuaPdf.Core
         public int Descender { get; private set; }
         public int Weight { get; private set; }
         public int EmbeddingFlags { get; private set; }
-        public int FamilyClass { get; private set; }
+        /// <summary>Whether the font says that its letters have serifs; null when it does not say.</summary>
+        public bool? Serif { get; private set; }
         public int CapHeight { get; private set; }
         public bool IsItalic { get; private set; }
         public bool IsBold { get; private set; }
@@ -112,7 +113,9 @@ namespace SuaPdf.Core
             {
                 Weight = U16(h.Off + 4);
                 EmbeddingFlags = U16(h.Off + 8);
-                FamilyClass = S16(h.Off + 30);
+                int cls = d[h.Off + 30], kind = d[h.Off + 32], feet = d[h.Off + 33];
+                if (kind == 2 && feet >= 2 && feet <= 15) Serif = feet <= 10;
+                else if (cls >= 1 && cls <= 8) Serif = cls != 8;
                 int sel = U16(h.Off + 62);
                 IsItalic |= (sel & 1) != 0;
                 IsBold |= (sel & 32) != 0;
@@ -369,6 +372,16 @@ namespace SuaPdf.Core
             if (a < 0 || b <= a || a >= glyf.Len) return false;
             off = glyf.Off + a;
             len = Math.Min(b, glyf.Len) - a;
+            return true;
+        }
+
+        /// <summary>Bounding box of a glyph in font units; false for blank glyphs and CFF outlines.</summary>
+        public bool GlyphBox(int gid, out RectD box)
+        {
+            int off, len;
+            box = RectD.Empty;
+            if (!HasGlyf || !GlyphRange(gid, out off, out len) || len < 10) return false;
+            box = new RectD(S16(off + 2), S16(off + 4), S16(off + 6), S16(off + 8));
             return true;
         }
 

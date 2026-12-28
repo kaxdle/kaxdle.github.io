@@ -360,15 +360,18 @@ namespace SuaPdf.Core
         /// Builds a small unencrypted PDF holding just one page, for the renderer. This keeps the
         /// preview fast no matter how large the document is.
         /// </summary>
-        public static byte[] BuildPage(PdfDocument doc, PdfPage page)
+        public static byte[] BuildPage(PdfDocument doc, PdfPage page) { return BuildPage(doc, page, null, page.Resources); }
+
+        /// <param name="content">Contents to show in place of everything that is on the page; null for the page as it is.</param>
+        internal static byte[] BuildPage(PdfDocument doc, PdfPage page, byte[] content, PdfDict resources)
         {
             MemoryStream ms = new MemoryStream();
-            new PdfWriter(doc, ms).WritePage(page);
+            new PdfWriter(doc, ms).WritePage(page, content, resources);
             return ms.ToArray();
         }
 
         /// <summary>Some files share one list of all fonts and pictures between all pages; keeps what this page names.</summary>
-        private PdfDict Needed(PdfDict resources, PdfPage page)
+        private PdfDict Needed(PdfDict resources, PdfPage page, byte[] content)
         {
             HashSet<string> named = null;
             PdfDict r = resources;
@@ -379,7 +382,7 @@ namespace SuaPdf.Core
                 if (named == null)
                 {
                     named = new HashSet<string>();
-                    PdfLexer lx = new PdfLexer(PageParser.PageContent(doc, page));
+                    PdfLexer lx = new PdfLexer(content ?? PageParser.PageContent(doc, page));
                     while (lx.Next() != Tok.Eof)
                         if (lx.Type == Tok.Name) named.Add(lx.Text);
                     r = resources.Clone();
@@ -392,7 +395,7 @@ namespace SuaPdf.Core
             return r;
         }
 
-        private void WritePage(PdfPage page)
+        private void WritePage(PdfPage page, byte[] content, PdfDict resources)
         {
             PdfDict pageDict = page.Dict;
             PdfDict p = new PdfDict();
@@ -403,10 +406,11 @@ namespace SuaPdf.Core
                 PdfObj v = page.Attr(k);
                 if (v != null) p[k] = v;
             }
-            p["Resources"] = Needed(page.Resources, page);
-            if (pageDict["Contents"] != null) p["Contents"] = pageDict["Contents"];
+            p["Resources"] = Needed(resources, page, content);
+            if (content != null) p["Contents"] = new PdfRef(-4, 0);
+            else if (pageDict["Contents"] != null) p["Contents"] = pageDict["Contents"];
             if (pageDict["Group"] != null) p["Group"] = pageDict["Group"];
-            PdfArray annots = doc.GetArray(pageDict, "Annots");
+            PdfArray annots = content != null ? null : doc.GetArray(pageDict, "Annots");
             if (annots != null)
             {
                 PdfArray copy = new PdfArray();
@@ -436,6 +440,11 @@ namespace SuaPdf.Core
             todo.Enqueue(new KeyValuePair<int, PdfObj>(1, root));
             todo.Enqueue(new KeyValuePair<int, PdfObj>(2, pages));
             todo.Enqueue(new KeyValuePair<int, PdfObj>(3, p));
+            if (content != null)
+            {
+                map[-4] = 4;
+                todo.Enqueue(new KeyValuePair<int, PdfObj>(4, new PdfStream(new PdfDict(), content)));
+            }
             w.Raw("%PDF-1.7\n");
             while (todo.Count > 0)
             {

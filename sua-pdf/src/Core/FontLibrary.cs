@@ -234,7 +234,7 @@ namespace SuaPdf.Core
                 Italic = f.IsItalic,
                 Weight = f.Weight,
                 Fixed = f.IsFixedPitch,
-                Serif = (f.FamilyClass >> 8) >= 1 && (f.FamilyClass >> 8) <= 7
+                Serif = f.Serif ?? PdfFont.HasSerifName(f.Family) ?? false
             };
             faces.Add(face);
             List<FontFace> fam;
@@ -262,10 +262,11 @@ namespace SuaPdf.Core
             return k;
         }
 
-        private static string BaseKey(string name)
+        /// <summary>Name of the typeface without its style.</summary>
+        internal static string BaseKey(string name)
         {
             string k = Key(name);
-            foreach (string w in new[] { "bolditalic", "boldoblique", "semibold", "demibold", "bold", "italic", "oblique", "regular", "roman" })
+            foreach (string w in new[] { "bolditalic", "boldoblique", "semibold", "demibold", "bold", "italic", "oblique", "regular", "roman", "mediital", "reguital", "medi", "regu" })
                 if (k.EndsWith(w, StringComparison.Ordinal) && k.Length > w.Length + 2 && k != "timesnewroman") k = k.Substring(0, k.Length - w.Length);
             return k;
         }
@@ -294,7 +295,7 @@ namespace SuaPdf.Core
         {
             int n;
             FontFace f = FindNamed(font);
-            if (f != null) return Difference(font, f, out n) < 0.02 || n < 4 ? f : null;
+            if (f != null) return f;
             if (font.Fixed) return null;
             foreach (FontFace c in Candidates(font))
                 if (c.Bold == font.Bold && c.Italic == font.Italic && Difference(font, c, out n) < 0.003 && n >= 10) return c;
@@ -363,7 +364,7 @@ namespace SuaPdf.Core
                 double d = Difference(font, f, out n);
                 // With few letters to compare, what the file says about the font weighs more.
                 if (n < 6) d *= 0.3;
-                if (f.Serif != font.Serif) d += 0.04;
+                if (f.Serif != font.Serif) d += 0.08;
                 if (f.Fixed != font.Fixed) d += 0.15;
                 if (f.Bold != font.Bold) d += 0.05;
                 if (f.Italic != font.Italic) d += 0.05;
@@ -373,6 +374,14 @@ namespace SuaPdf.Core
                 best = f;
             }
             return best ?? FindGeneric(font.Fixed, font.Serif, font.Bold, font.Italic, text);
+        }
+
+        /// <summary>The installed bold, italic or plain counterpart of a font of the document.</summary>
+        public FontFace FindVariant(PdfFont font, bool bold, bool italic, string text)
+        {
+            FontFace same = FindSame(font), near = same == null || !same.Has(text) ? FindSimilar(font, text) : same;
+            FontFace f = near == null ? null : Find(near.Family, bold, italic);
+            return f != null && f.Bold == bold && f.Italic == italic && f.Has(text) ? f : FindGeneric(font.Fixed, font.Serif, bold, italic, text);
         }
 
         public FontFace FindGeneric(bool fixedPitch, bool serif, bool bold, bool italic, string text)

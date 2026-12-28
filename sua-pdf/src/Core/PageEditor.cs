@@ -74,6 +74,9 @@ namespace SuaPdf.Core
             public double Alpha = -1, Squeeze = 1;
             public bool ToFront;
 
+            /// <summary>Paint text that normally leaves no mark, such as the words behind a scan.</summary>
+            public bool Reveal;
+
             /// <summary>Where the whole line was and will be. Its operators stay or leave a clip together.</summary>
             public RectD Before = RectD.Empty, After = RectD.Empty;
         }
@@ -272,6 +275,35 @@ namespace SuaPdf.Core
                     p.Added.Add(new Show { X = t.Glyphs[i].X, Char = t.Glyphs[i].Char, Look = look });
                 }
             }
+        }
+
+        /// <summary>
+        /// A file with nothing but the text of a page, to lay over a faded picture of the page. Text that lies
+        /// under something, and text that is never painted at all, get a colour of their own.
+        /// </summary>
+        public static byte[] TextOnly(PageModel m, int covered, int invisible)
+        {
+            PageEditor e = new PageEditor(m, null, null);
+            Draft d = e.DraftFor(m.Root);
+            Look plain = new Look { ToFront = true }, under = new Look { ToFront = true, Color = covered, Alpha = 1 }, unseen = new Look { Reveal = true, Color = invisible, Alpha = 1 };
+            ByteWriter hidden = new ByteWriter();
+            foreach (TextOp t in m.Texts)
+            {
+                bool ghost = t.State.Tr == 3 || t.State.Tr == 7;
+                for (int i = 0; i < t.Glyphs.Length && !t.Hidden;)
+                {
+                    bool c = t.Glyphs[i].Covered;
+                    Look look = ghost ? unseen : c ? under : plain;
+                    List<Show> part = new List<Show>();
+                    for (; i < t.Glyphs.Length && t.Glyphs[i].Covered == c; i++) part.Add(new Show { X = t.Glyphs[i].X, Char = t.Glyphs[i].Char, Look = look });
+                    // What someone turns this view on for goes on top of everything else.
+                    e.Standalone(look == under ? hidden : d.Tail, d, t, part, look, m.Root.StartCtm);
+                }
+            }
+            d.Tail.Bytes(hidden.Buffer, 0, hidden.Length);
+            PdfDict r = (d.Resources ?? m.Root.Resources).Clone();
+            r["XObject"] = null;
+            return PdfWriter.BuildPage(m.Doc, m.Page, d.Tail.ToArray(), r);
         }
 
         // ---------------------------------------------------------------- shapes
@@ -713,7 +745,7 @@ namespace SuaPdf.Core
             bool fill = s.Tr % 4 != 1, stroke = s.Tr % 4 == 1 || s.Tr % 4 == 2;
             w.Raw("q ");
             Transform(w, s.Ctm * look.Move * inv);
-            if (look.ToFront)
+            if (look.ToFront || look.Reveal)
             {
                 double fa = look.Alpha >= 0 ? look.Alpha : s.FillAlpha * s.GroupAlpha, sa = look.Alpha >= 0 ? look.Alpha : s.StrokeAlpha * s.GroupAlpha;
                 if (fa < 1 || sa < 1) w.Name(AddResource(target, "ExtGState", Opacity(fa, sa), "SPg")).Raw(" gs ");
@@ -729,7 +761,7 @@ namespace SuaPdf.Core
             if (look.Color >= 0) Rgb(w, look.Color, fill, stroke);
             w.Raw("BT ");
             OwnFont(w, target, t);
-            w.Num(s.Tc).Raw(" Tc ").Num(s.Tw).Raw(" Tw ").Num(s.Th * 100).Raw(" Tz ").Num(s.Ts).Raw(" Ts ").Int(s.Tr & 3).Raw(" Tr ");
+            w.Num(s.Tc).Raw(" Tc ").Num(s.Tw).Raw(" Tw ").Num(s.Th * 100).Raw(" Tz ").Num(s.Ts).Raw(" Ts ").Int(look.Reveal ? 0 : s.Tr & 3).Raw(" Tr ");
             WriteGlyphs(w, target, t, glyphs, new Pen { X = double.NaN }, false);
             w.Raw("ET Q\n");
         }
