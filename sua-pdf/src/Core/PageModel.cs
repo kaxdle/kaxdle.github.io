@@ -233,8 +233,8 @@ namespace SuaPdf.Core
         public double Advance;
         public Follow Follow;
 
-        /// <summary>Bytes of an enclosing BDC that carries /ActualText (-1 when none).</summary>
-        public int ActualTextStart = -1, ActualTextEnd;
+        /// <summary>The innermost part around it that states its text, if there is one.</summary>
+        internal Span Span;
 
         /// <summary>Operands of the " operator.</summary>
         public double WordSpace, CharSpace;
@@ -357,6 +357,26 @@ namespace SuaPdf.Core
     {
         public PdfFont Font;
         internal PdfObj Ref;
+        private Dictionary<string, FontChar> told;
+
+        /// <summary>The same glyph with the meaning that the page states for it.</summary>
+        internal FontChar Tell(FontChar c, string text)
+        {
+            FontChar r;
+            if (told == null) told = new Dictionary<string, FontChar>(StringComparer.Ordinal);
+            if (told.TryGetValue(text, out r) && r.Code == c.Code) return r;
+            r = c.With(text);
+            if (!told.ContainsKey(text)) told[text] = r;
+            return r;
+        }
+
+        /// <summary>Codes that show one character, or null. Also knows glyphs whose meaning only the page tells.</summary>
+        public FontChar[] Encode(string text)
+        {
+            FontChar c;
+            FontChar[] r = Font.Encode(text);
+            return r != null || told == null || !told.TryGetValue(text, out c) ? r : new[] { c };
+        }
     }
 
     /// <summary>Everything found on one page, in paint order, plus the text lines built from it.</summary>
@@ -428,7 +448,7 @@ namespace SuaPdf.Core
             {
                 if (f.Font.Bold != bold || f.Font.Italic != italic || FontLibrary.BaseKey(f.Font.Name) != key) continue;
                 bool all = true;
-                foreach (string c in LineLayout.Characters(LineLayout.Clean(text))) all &= c == " " || f.Font.Encode(c) != null;
+                foreach (string c in LineLayout.Characters(LineLayout.Clean(text))) all &= c == " " || f.Encode(c) != null;
                 if (all) return f;
             }
             return null;

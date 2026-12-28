@@ -11,7 +11,8 @@ namespace SuaPdf.Core
         private sealed class Marked
         {
             public int Start, End;
-            public bool HidesContent, ActualText;
+            public bool HidesContent;
+            public Span Span;
         }
 
         private readonly PdfDocument doc;
@@ -36,6 +37,7 @@ namespace SuaPdf.Core
             foreach (ShapeItem s in p.model.Shapes)
                 if (s.Content == null) Show(s, s.Bounds);
             Coverage.Mark(p.model);
+            Spans.Read(p.model);
             p.model.Lines = LineBuilder.Build(p.model);
             return p.model;
         }
@@ -660,6 +662,13 @@ namespace SuaPdf.Core
                 return p;
             }
 
+            private Span OpenSpan()
+            {
+                for (int i = marks.Count - 1; i >= 0; i--)
+                    if (marks[i].Span != null) return marks[i].Span;
+                return null;
+            }
+
             private void BeginMarked(int s, int e)
             {
                 Marked m = new Marked { Start = s, End = e };
@@ -673,7 +682,12 @@ namespace SuaPdf.Core
                 }
                 PdfDict d = raw is PdfName ? null : doc.Resolve(raw) as PdfDict;
                 if (tag != null && tag.Value == "OC" && owner.IsHiddenLayer(raw)) m.HidesContent = true;
-                if (d != null && d.Has("ActualText")) m.ActualText = true;
+                if (d != null && d.Has("ActualText"))
+                {
+                    PdfStr said = doc.Get(d, "ActualText") as PdfStr;
+                    m.Span = new Span { Container = c, Start = s, End = e, Text = said == null ? "" : said.Text, Outer = OpenSpan() };
+                    if (m.Span.Outer != null) m.Span.Outer.HasInner = true;
+                }
                 if (m.HidesContent) hiddenHere++;
                 marks.Add(m);
             }
@@ -1010,14 +1024,9 @@ namespace SuaPdf.Core
                     Frame = frame,
                     Follow = Follow.None,
                     WordSpace = gs.Tw,
-                    CharSpace = gs.Tc
+                    CharSpace = gs.Tc,
+                    Span = OpenSpan()
                 };
-                foreach (Marked m in marks)
-                    if (m.ActualText)
-                    {
-                        t.ActualTextStart = m.Start;
-                        t.ActualTextEnd = m.End;
-                    }
                 t.State.Font.SeeUsed(t.ToPage, t.State.Th);
                 RectD b = RectD.Empty;
                 for (int i = 0; i < t.Glyphs.Length; i++) b.Add(t.GlyphBox(i).Bounds);

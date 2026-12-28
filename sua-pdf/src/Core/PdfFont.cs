@@ -19,7 +19,19 @@ namespace SuaPdf.Core
         /// <summary>Vertical writing: advance (negative is down) and origin offset for font size 1.</summary>
         public double AdvanceY, OriginX, OriginY;
 
+        /// <summary>The font says what the glyph means.</summary>
         public bool Known;
+
+        /// <summary>Only the page says so, so it has to be written down with the glyph.</summary>
+        public bool Told;
+
+        internal FontChar With(string text)
+        {
+            FontChar c = (FontChar)MemberwiseClone();
+            c.Text = text;
+            c.Known = c.Told = true;
+            return c;
+        }
     }
 
     /// <summary>A font resource: decodes strings, supplies metrics, and encodes new text when it can.</summary>
@@ -448,7 +460,7 @@ namespace SuaPdf.Core
             FontChar c;
             if (chars.TryGetValue(code, out c)) return c;
             c = new FontChar { Code = code, Len = len };
-            string t = Normalize(TextOf(code));
+            string t = Meaning(TextOf(code));
             c.Known = t != null;
             c.Text = t ?? Placeholder();
             if (IsComposite)
@@ -477,7 +489,7 @@ namespace SuaPdf.Core
         }
 
         /// <summary>Folds presentation forms people do not type; null for text that carries no meaning.</summary>
-        private static string Normalize(string t)
+        internal static string Meaning(string t)
         {
             if (string.IsNullOrEmpty(t)) return null;
             if (t.Length == 1)
@@ -485,13 +497,14 @@ namespace SuaPdf.Core
                 char c = t[0];
                 if (c == '\u00A0' || c == '\t' || c == '\r' || c == '\n') return " ";
                 if (c == '\u00AD' || c == '\u2010' || c == '\u2011') return "-";
-                if (c < 32 || c == '\uFFFD' || c == '\uFFFF' || (c >= FirstPlaceholder && c <= LastPlaceholder) || char.IsSurrogate(c)) return null;
+                // Codes of Windows-1252 taken for Unicode.
+                if (c >= 0x80 && c < 0xA0) return FontData.NameToUnicode(FontData.Encodings["WinAnsi"][c], false);
+                if (!Unicode.IsSound(t) || IsPlaceholder(c)) return null;
                 if (c >= '\uFB00' && c <= '\uFB06') return t.Normalize(NormalizationForm.FormKC);
                 return t;
             }
-            foreach (char c in t)
-                if (c < 32 || c == '\uFFFD') return null;
-            return t.IsNormalized(NormalizationForm.FormC) ? t : t.Normalize(NormalizationForm.FormC);
+            t = Unicode.IsSound(t) ? LineLayout.Clean(t) : "";
+            return t.Length == 0 ? null : t;
         }
 
         private string TextOf(int code)
@@ -637,7 +650,7 @@ namespace SuaPdf.Core
                 foreach (int code in codes)
                 {
                     // Fonts with separate marks have upper and lower case marks that decode to the same text.
-                    string raw = legacy != null && legacy.UsesMarks ? PlainTextOf(code) : TextOf(code), t = Normalize(raw);
+                    string raw = legacy != null && legacy.UsesMarks ? PlainTextOf(code) : TextOf(code), t = Meaning(raw);
                     if (t == null || (raw == t) != (pass == 0) || reverse.ContainsKey(t) || !HasGlyph(code, t)) continue;
                     reverse[t] = Char(code, IsComposite ? encoding.LengthOf(code) : 1);
                 }
@@ -648,6 +661,25 @@ namespace SuaPdf.Core
         /// nothing or as a box. Typical for files edited by programs that do not check the font.
         /// </summary>
         public bool Shows(FontChar c) { return !IsEmbedded || c.Text.Trim().Length == 0 || HasOutline(c.Code, c.Text); }
+
+        /// <summary>Whether the embedded font certainly draws nothing for the glyph.</summary>
+        internal bool IsBlank(FontChar c)
+        {
+            if (Subtype != "Type3") return IsEmbedded && !HasOutline(c.Code, c.Text);
+            PdfStream proc = charProcs == null || names[c.Code] == null ? null : doc.Get(charProcs, names[c.Code]) as PdfStream;
+            if (proc == null) return false;
+            try
+            {
+                // Only the width is set: "600 0 d0".
+                byte[] b = doc.Decode(proc);
+                string s = PdfLexer.Latin1(b, 0, b.Length).TrimEnd();
+                return s.EndsWith(" d0", StringComparison.Ordinal) || s.EndsWith(" d1", StringComparison.Ordinal);
+            }
+            catch (PdfException)
+            {
+                return false;
+            }
+        }
 
         /// <summary>Width of a character in em; NaN when the font does not have it.</summary>
         public double WidthOf(char ch)

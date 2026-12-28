@@ -457,7 +457,7 @@ namespace SuaPdf.Core
             gaps.Sort();
             double usual = gaps.Count >= 4 ? Math.Max(0, gaps[gaps.Count / 2]) : 0;
             if (usual > 0.6 * l.Em) usual = 0;
-            bool tight = l.Glyphs.TrueForAll(NoSpace);
+            bool tight = IsSpaceless(l, usual);
 
             StringBuilder text = new StringBuilder();
             for (int i = 0; i < l.Glyphs.Count; i++)
@@ -470,7 +470,7 @@ namespace SuaPdf.Core
                     if (IsMark(t) && !p.IsGap)
                     {
                         text.Length -= p.Text.Length;
-                        p.Text = (p.Text + t).Normalize(NormalizationForm.FormC);
+                        p.Text = Unicode.Compose(p.Text + t);
                         p.Count++;
                         p.S1 = Math.Max(p.S1, g.S1);
                         l.Clusters[l.Clusters.Count - 1] = p;
@@ -489,6 +489,20 @@ namespace SuaPdf.Core
                 text.Append(t);
             }
             l.Text = text.ToString();
+        }
+
+        /// <summary>Whether the words are mostly just set apart. A few real spaces may have been typed in later.</summary>
+        private static bool IsSpaceless(TextLine l, double usual)
+        {
+            int spaces = 0, gaps = 0, ink = -1;
+            for (int i = 0; i < l.Glyphs.Count; i++)
+            {
+                if (!NoSpace(l.Glyphs[i])) continue;
+                if (ink >= 0 && ink < i - 1) spaces++;
+                else if (ink >= 0 && l.Glyphs[i].S0 - l.Glyphs[ink].Next - usual > TightGap * l.Em) gaps++;
+                ink = i;
+            }
+            return spaces == 0 || gaps >= spaces;
         }
 
         private static void FindTwins(List<TextLine> lines)

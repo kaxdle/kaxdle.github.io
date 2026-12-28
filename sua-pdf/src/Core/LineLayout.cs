@@ -124,6 +124,12 @@ namespace SuaPdf.Core
         /// <summary>Extra horizontal scaling, below 1 when the text was squeezed.</summary>
         public double Squeeze = 1;
 
+        /// <summary>The words of the line are only set apart, without a character between them.</summary>
+        private readonly bool spaceless;
+
+        /// <summary>Smallest gap that still reads as a space, in page units.</summary>
+        private double narrow;
+
         public LineLayout(PageModel model, TextLine line, LineChange change, Edge keep, FontLibrary library, EmbeddedFonts embedded, List<string> notes)
         {
             this.model = model;
@@ -135,6 +141,9 @@ namespace SuaPdf.Core
             this.notes = notes;
             if (change.Own != null && change.Own.Font.Vertical == line.Vertical) wanted = change.Own;
             respaced = change.Respace || wanted != null;
+            bool gaps = line.Clusters.Exists(c => c.IsGap), blanks = line.Clusters.Exists(c => !c.IsGap && c.Text == " ");
+            spaceless = gaps && !blanks;
+            narrow = line.Em * (!gaps ? 0.14 : blanks ? 0.21 : 0.17);
             List<Unit> units = BuildUnits();
             ChooseFonts(units);
             foreach (KeyValuePair<string, string> p in borrowed) Note(p.Key.Replace("\0", Few(p.Value)));
@@ -152,7 +161,7 @@ namespace SuaPdf.Core
                 else if (c == '\u00A0' || c == '\t' || c == '\n') sb.Append(' ');
                 else if (c >= 32 && c != 127 && !char.IsSurrogate(c)) sb.Append(c);
             }
-            return sb.ToString().Normalize(NormalizationForm.FormC);
+            return Unicode.Compose(sb.ToString());
         }
 
         /// <summary>Splits text into code points, the units fonts map to glyphs.</summary>
@@ -275,12 +284,15 @@ namespace SuaPdf.Core
         /// <summary>The font whose look the text is supposed to have.</summary>
         private PdfFont Wanted(Unit u) { return wanted != null ? wanted.Font : u.Style.State.Font; }
 
+        /// <summary>Glyphs for a character in the font of the text it is typed into; null when that has none.</summary>
+        private FontChar[] InPlace(Unit u) { return model.FontOf(u.Style).Encode(u.Text); }
+
         /// <summary>Frees a character of the original line from its old place and, if asked, its old font.</summary>
         private void Loosen(List<Unit> units, int i)
         {
             Unit u = units[i];
             if (u.Old < 0 || IsPlaceholder(u.Text)) return;
-            if (IsOldGap(u) || Wanted(u).Encode(u.Text) != null)
+            if (IsOldGap(u) || (wanted != null ? wanted.Encode(u.Text) : InPlace(u)) != null)
             {
                 u.Old = -1;
                 units[i] = u;
@@ -292,7 +304,7 @@ namespace SuaPdf.Core
         private bool FindInDocument(ref Unit u)
         {
             PdfFont font = Wanted(u);
-            if (wanted != null ? Offers(wanted, ref u) : font.Encode(u.Text) != null) return true;
+            if (wanted != null ? Offers(wanted, ref u) : InPlace(u) != null) return true;
             foreach (DocFont f in model.Sisters(font))
                 if (Offers(f, ref u)) return true;
             // Letters of one word should share a typeface; symbols and ideographs come from another one anyway.
@@ -304,7 +316,7 @@ namespace SuaPdf.Core
 
         private static bool Offers(DocFont f, ref Unit u)
         {
-            if (f.Font.Encode(u.Text) == null) return false;
+            if (f.Encode(u.Text) == null) return false;
             u.Own = f;
             return true;
         }
@@ -346,7 +358,7 @@ namespace SuaPdf.Core
         }
 
         /// <summary>True for a typed character that no font of the document can show.</summary>
-        private bool Lacks(Unit u) { return u.Own == null && (wanted != null || u.Style.State.Font.Encode(u.Text) == null); }
+        private bool Lacks(Unit u) { return u.Own == null && (wanted != null || InPlace(u) == null); }
 
         private void Note(string s)
         {
@@ -426,6 +438,7 @@ namespace SuaPdf.Core
             if (line.Clusters.Count == 0) return;
             double letter = 0, space = double.NaN;
             if (!respaced) Measure(out letter, out space);
+            narrow += Math.Max(0, letter);
             if (change.Font != null)
             {
                 // Small differences belong to the old font, not to the design.
@@ -436,8 +449,9 @@ namespace SuaPdf.Core
             double pen = line.Clusters[0].S0, shift = 0;
             int lastOld = -1, word = 0;
             bool typed = false, afterSpace = false, afterInk = false, started = false;
-            foreach (Unit u in units)
+            for (int k = 0; k < units.Count; k++)
             {
+                Unit u = units[k];
                 bool blank = u.Text == " ", behindSpace = afterSpace;
                 if (!blank && afterSpace && started) word++;
                 if (!blank) started = true;
@@ -474,6 +488,12 @@ namespace SuaPdf.Core
                 double before = pen;
                 pen = Type(u, pen, word);
                 if (blank && !double.IsNaN(space)) pen = before + space;
+                if (blank && spaceless && k > 0 && k + 1 < units.Count && units[k - 1].Text != " " && units[k + 1].Text != " ")
+                {
+                    // One real space among mere gaps would make the others look like loose letters, so this is a gap as well.
+                    if (Glyphs.Count > 0 && Glyphs[Glyphs.Count - 1].Blank) Glyphs.RemoveAt(Glyphs.Count - 1);
+                    pen = before + Math.Max(narrow, Math.Min(pen - before, 0.95 * line.Em));
+                }
                 afterInk = !blank;
             }
             Align(word);
@@ -495,7 +515,7 @@ namespace SuaPdf.Core
                     return Put(new Placed { Op = u.Style, Font = f, Gid = gid, Word = word, Blank = blank }, pen, f.Width(gid) * s.FontSize * s.Font.EmScale * s.Th, gap);
                 }
             }
-            FontChar[] codes = (u.Own == null ? s.Font : u.Own.Font).Encode(u.Text);
+            FontChar[] codes = u.Own == null ? InPlace(u) : u.Own.Encode(u.Text);
             // Without a space glyph, leave a gap of the usual width.
             if (codes == null) return blank ? pen + 0.25 * line.Em : pen;
             foreach (FontChar c in codes)
@@ -530,22 +550,31 @@ namespace SuaPdf.Core
 
             if (keep == Edge.Both && gaps > 0)
             {
-                double[] between = Gaps(gaps);
-                double gap = 0, share = extra / gaps;
-                foreach (double g in between) gap += g / gaps;
-                double least = Math.Min(gap, 0.14 * line.Em), most = Math.Max(line.Em, 1.5 * gap);
-                if (gap + share < least)
+                double[] between = Gaps(gaps), share = new double[gaps], moved = new double[gaps + 1];
+                double gap = 0, spare = 0;
+                foreach (double g in between)
                 {
-                    share = least - gap;
-                    // A little squeeze goes unnoticed; more than that only when asked for.
-                    double fit = room / (s1 - s0 + share * gaps);
-                    if (fit < 0.93 && !change.FitWidth) share = 0;
-                    else Squeeze = fit;
+                    gap += g / gaps;
+                    spare += Math.Max(0, g - narrow);
                 }
-                else if (gap + share > most) share = 0;
-                double[] shares = Shares(between, share, 0.95 * line.Em);
-                if (share != 0) Transform(p => p.S + shares[p.Word]);
-                Transform(p => a + (p.S - s0) * Squeeze);
+                if (extra > 0)
+                {
+                    // A gap that was wide before, like the one between two sentences, stops at a limit and leaves the rest to the
+                    // others, so that the line does not fall into two.
+                    if (gap + extra / gaps <= Math.Max(line.Em, 1.5 * gap)) share = Distribute(Array.ConvertAll(between, g => Math.Max(0, 0.95 * line.Em - g)), extra);
+                }
+                else
+                {
+                    // A little squeeze goes unnoticed; more than that only when asked for.
+                    double fit = spare >= -extra ? 1 : room / (s1 - s0 - spare);
+                    if (fit >= 0.93 || change.FitWidth)
+                    {
+                        Squeeze = fit;
+                        share = Array.ConvertAll(Distribute(Array.ConvertAll(between, g => Math.Max(0, g - narrow)), Math.Min(spare, -extra)), x => -x);
+                    }
+                }
+                for (int i = 0; i < gaps; i++) moved[i + 1] = moved[i] + share[i];
+                Transform(p => a + (p.S + moved[p.Word] - s0) * Squeeze);
                 return;
             }
             if (extra < 0 && change.FitWidth)
@@ -592,27 +621,14 @@ namespace SuaPdf.Core
             return r;
         }
 
-        /// <summary>
-        /// How far each word moves when every gap gets the same share. A gap that was wide before, like the one between two
-        /// sentences, stops at a limit and leaves the rest to the others, so that the line does not fall into two.
-        /// </summary>
-        private static double[] Shares(double[] gaps, double share, double limit)
+        /// <summary>Divides an amount equally, but gives nobody more than there is room for. What nobody has room for is shared as well.</summary>
+        private static double[] Distribute(double[] rooms, double amount)
         {
-            double total = share * gaps.Length, room = 0;
-            double[] rooms = Array.ConvertAll(gaps, g => Math.Max(0, limit - g)), r = new double[gaps.Length + 1];
-            foreach (double x in rooms) room += x;
-            if (share > 0 && room > total)
-            {
-                double[] sorted = (double[])rooms.Clone();
-                Array.Sort(sorted);
-                double left = total;
-                int n = 0;
-                while (sorted[n] * (sorted.Length - n) < left) left -= sorted[n++];
-                share = left / (sorted.Length - n);
-            }
-            else rooms = Array.ConvertAll(gaps, g => double.MaxValue);
-            for (int i = 0; i < gaps.Length; i++) r[i + 1] = r[i] + Math.Min(rooms[i], share);
-            return r;
+            double[] sorted = (double[])rooms.Clone();
+            Array.Sort(sorted);
+            int n = 0, all = rooms.Length;
+            while (n < all && sorted[n] * (all - n) < amount) amount -= sorted[n++];
+            return Array.ConvertAll(rooms, r => n == all ? r + amount / all : Math.Min(r, amount / (all - n)));
         }
     }
 }

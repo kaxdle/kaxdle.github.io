@@ -226,9 +226,11 @@ namespace SuaPdf.Tests
             foreach (PdfPage p in d.Pages)
                 foreach (TextLine l in PageParser.Parse(d, p).Lines)
                 {
-                    if (wanted.Remove(l.Text)) continue;
+                    StringBuilder sb = new StringBuilder();
+                    foreach (char c in l.Text) sb.Append(PdfFont.IsPlaceholder(c) ? '?' : c);
+                    if (wanted.Remove(sb.ToString())) continue;
                     bad++;
-                    Console.WriteLine("read, but not in the list: " + l.Text);
+                    Console.WriteLine("read, but not in the list: " + sb);
                 }
             foreach (string s in wanted) Console.WriteLine("not read: " + s);
             Console.WriteLine("{0}: {1} lines, {2} problems", Path.GetFileName(file), all, bad + wanted.Count);

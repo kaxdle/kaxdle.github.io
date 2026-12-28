@@ -496,6 +496,7 @@ namespace SuaPdf.Core
 
         private void WritePlans()
         {
+            OpenSpans();
             foreach (TextOp t in planOrder)
                 foreach (Show g in plans[t].Added)
                 {
@@ -507,7 +508,6 @@ namespace SuaPdf.Core
             {
                 Plan p = plans[t];
                 Draft d = DraftFor(t.Container);
-                if (t.ActualTextStart >= 0) StripActualText(d, t);
                 List<Show> stay = new List<Show>();
                 int slot = -1;
                 for (int i = 0; i < p.Taken.Length; i++)
@@ -582,6 +582,9 @@ namespace SuaPdf.Core
             public int Color = -1;
             public Look Moved;
             public bool Mirrored, UsedMatrix;
+
+            /// <summary>Inside a span that states the meaning of the glyph.</summary>
+            public bool InSpan;
         }
 
         /// <summary>Replacement for one operator that leaves everything after it unaffected.</summary>
@@ -679,11 +682,11 @@ namespace SuaPdf.Core
                 double upSign = g.Font != null ? 1 : g.Own != null ? g.Own.Font.UpSign : s.Font.UpSign;
                 double size = g.Font != null ? s.FontSize * s.Font.EmScale : g.Own != null ? OwnSize(t, g.Own) : s.FontSize;
                 bool mirrored = upSign != s.Font.UpSign, place = moved != pen.Moved || mirrored != pen.Mirrored || double.IsNaN(pen.X);
+                bool told = g.Char != null && g.Char.Told;
 
-                if (open && (place || g.Font != pen.Font || g.Own != pen.Own || squeeze != pen.Squeeze || color != pen.Color || alpha != pen.Alpha))
+                if (open && (place || told || pen.InSpan || g.Font != pen.Font || g.Own != pen.Own || squeeze != pen.Squeeze || color != pen.Color || alpha != pen.Alpha))
                 {
-                    Flush(w, run);
-                    w.Raw("] TJ ");
+                    EndShow(w, run, pen);
                     open = false;
                 }
                 if (place)
@@ -711,6 +714,12 @@ namespace SuaPdf.Core
                 }
                 if (color != pen.Color || alpha != pen.Alpha) SetPaint(w, d, t, pen, color, alpha);
 
+                if (told)
+                {
+                    PdfStr text = PdfStr.FromText(g.Char.Text);
+                    w.Raw("/Span <</ActualText ").Str(text.Bytes, text.Hex).Raw(">> BDC ");
+                    pen.InSpan = true;
+                }
                 if (!open) w.Byte('[');
                 open = true;
                 double em = Em(t, size, squeeze), adj = em == 0 ? 0 : Math.Round((pen.X - g.X) * 1000 / em, 2);
@@ -725,9 +734,15 @@ namespace SuaPdf.Core
                 double gap = s.Tc + (len == 1 && code == 32 ? s.Tw : 0);
                 pen.X += s.Font.Vertical ? Advance(t, g) - gap : (Advance(t, g) + gap * s.Th) * squeeze;
             }
-            if (!open) return;
+            if (open) EndShow(w, run, pen);
+        }
+
+        private static void EndShow(ByteWriter w, List<byte> run, Pen pen)
+        {
             Flush(w, run);
             w.Raw("] TJ ");
+            if (pen.InSpan) w.Raw("EMC ");
+            pen.InSpan = false;
         }
 
         private static void Flush(ByteWriter w, List<byte> run)
@@ -889,22 +904,33 @@ namespace SuaPdf.Core
             if (!m.IsIdentity) w.Mat(m).Raw(" cm ");
         }
 
-        /// <summary>/ActualText overrides what copy and search see; after an edit it would still give the old words.</summary>
-        private void StripActualText(Draft d, TextOp t)
+        /// <summary>
+        /// A span overrides what copy and search see; after an edit it would still give the old words. So it loses them, and every
+        /// glyph that nobody could read without them gets a span of its own, also in operators that stay as they are.
+        /// </summary>
+        private void OpenSpans()
         {
-            foreach (Splice s in d.Splices)
-                if (s.Start == t.ActualTextStart && s.End == t.ActualTextEnd) return;
-            PdfLexer lx = new PdfLexer(t.Container.Data, t.ActualTextStart, t.ActualTextEnd);
+            HashSet<Span> open = new HashSet<Span>();
+            foreach (TextOp t in planOrder)
+                for (Span s = t.Span; s != null && open.Add(s); s = s.Outer) StripActualText(DraftFor(s.Container), s);
+            if (open.Count == 0) return;
+            foreach (TextOp t in model.Texts)
+                if (t.Span != null && open.Contains(t.Span) && Array.Exists(t.Glyphs, delegate(Glyph g) { return g.Char.Told; })) PlanFor(t);
+        }
+
+        private void StripActualText(Draft d, Span s)
+        {
+            PdfLexer lx = new PdfLexer(s.Container.Data, s.Start, s.End);
             if (lx.Next() != Tok.Name) return;
             ByteWriter w = new ByteWriter().Name(lx.Text);
             lx.Next();
             PdfObj p = lx.ParseObject(false);
             PdfName named = p as PdfName;
-            PdfDict all = named == null ? null : doc.GetDict(t.Container.Resources, "Properties"), props = p as PdfDict ?? (all == null ? null : doc.GetDict(all, named.Value));
+            PdfDict all = named == null ? null : doc.GetDict(s.Container.Resources, "Properties"), props = p as PdfDict ?? (all == null ? null : doc.GetDict(all, named.Value));
             int id = props == null ? -1 : doc.GetInt(props, "MCID", -1);
             if (id < 0) w.Raw(" BMC");
             else w.Raw(" <</MCID ").Int(id).Raw(">> BDC");
-            Cut(d, t.ActualTextStart, t.ActualTextEnd, w.ToArray(), false);
+            Cut(d, s.Start, s.End, w.ToArray(), false);
         }
 
         // ---------------------------------------------------------------- content streams and resources

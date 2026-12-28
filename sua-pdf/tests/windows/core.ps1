@@ -4,7 +4,7 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 $bad = 0
 foreach ($f in Get-ChildItem $Samples -Filter *.pdf) {
     $env:PASSWORD = if ($f.BaseName -eq 'mahoa-aes256') { 'mo' } else { '' }
-    foreach ($c in 'edit', 'rewrite', 'shapes', 'broken', 'session') {
+    foreach ($c in 'edit', 'rewrite', 'shapes', 'broken', 'session', 'letters') {
         $log = Join-Path $Out "$($f.BaseName)-$c.txt"
         & $Tests $c $f.FullName > $log 2>&1
         $code = $LASTEXITCODE
@@ -14,8 +14,10 @@ foreach ($f in Get-ChildItem $Samples -Filter *.pdf) {
     }
 }
 $env:PASSWORD = ''
-& $Tests lines (Join-Path $Samples 'bang-cot.pdf') (Join-Path $Samples 'bang-cot.txt')
-if ($LASTEXITCODE -ne 0) { $bad++ }
+foreach ($f in Get-ChildItem $Samples -Filter *.txt) {
+    & $Tests lines (Join-Path $Samples "$($f.BaseName).pdf") $f.FullName
+    if ($LASTEXITCODE -ne 0) { $bad++ }
+}
 & $Tests ink (Join-Path $Samples 'hop-dong.pdf') | Select-Object -Last 1
 if ($LASTEXITCODE -ne 0) { $bad++ }
 & $Tests fonts (Join-Path $Samples 'hop-dong.pdf')

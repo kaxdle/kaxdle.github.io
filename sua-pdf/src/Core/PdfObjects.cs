@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Text;
 
 namespace SuaPdf.Core
 {
@@ -69,6 +70,24 @@ namespace SuaPdf.Core
         {
             Bytes = b;
             Hex = hex;
+        }
+
+        /// <summary>Characters of PDFDocEncoding that Latin-1 does not have, from 0x18 and from 0x80.</summary>
+        private const string Low = "\u02D8\u02C7\u02C6\u02D9\u02DD\u02DB\u02DA\u02DC", High = "•†‡…—–ƒ⁄‹›−‰„“”‘’‚™ﬁﬂŁŒŠŸŽıłœšž\uFFFD€";
+
+        /// <summary>The meaning of a text string; other strings do not have one.</summary>
+        public string Text
+        {
+            get
+            {
+                byte[] b = Bytes;
+                if (b.Length > 1 && b[0] == 0xFE && b[1] == 0xFF) return Encoding.BigEndianUnicode.GetString(b, 2, (b.Length - 2) & ~1);
+                if (b.Length > 1 && b[0] == 0xFF && b[1] == 0xFE) return Encoding.Unicode.GetString(b, 2, (b.Length - 2) & ~1);
+                if (b.Length > 2 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF) return Encoding.UTF8.GetString(b, 3, b.Length - 3);
+                StringBuilder s = new StringBuilder();
+                foreach (byte c in b) s.Append(c >= 0x18 && c < 0x20 ? Low[c - 0x18] : c >= 0x80 && c <= 0xA0 ? High[c - 0x80] : (char)c);
+                return s.ToString();
+            }
         }
 
         /// <summary>Builds a text string (PDFDocEncoding when plain ASCII, UTF-16BE otherwise).</summary>

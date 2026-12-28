@@ -115,6 +115,9 @@ foreach ($f in Get-ChildItem $Out -Filter *.pdf | Where-Object { $_.Name -notlik
     # The file was made here, so every font in it has to be found again.
     $lost = @($said | Where-Object { $_.Contains('(not installed)') }).Count
     if ($lost) { $bad++; "$lost lines whose font is not recognised" }
+    # Nothing in it is justified, even where two lines happen to be equally long.
+    $both = @(& $Tests align $f.FullName | Where-Object { $_.StartsWith('Both') })
+    if ($both.Count) { $bad++; "$($both.Count) lines taken as justified:"; $both }
     foreach ($c in 'edit', 'rewrite', 'shapes', 'broken', 'session') {
         $log = Join-Path $Out "$($f.BaseName)-$c.txt"
         & $Tests $c $f.FullName > $log 2>&1

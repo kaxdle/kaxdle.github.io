@@ -25,6 +25,7 @@ namespace SuaPdf.Core
         private struct Near
         {
             public double Away, A, B, Space;
+            public bool Stretched;
         }
 
         public static Edge Guess(PageModel m, TextLine l)
@@ -34,6 +35,7 @@ namespace SuaPdf.Core
             // Rounded letter widths add up, but a lone neighbour that is merely close may be so by chance.
             double tol = Math.Max(0.35, 0.05 * l.Size), exact = 0.1 + 0.0002 * l.Size * l.Clusters.Count;
             double space = WordSpace(l);
+            bool stretched = IsStretched(l), anyStretched = stretched;
             int words = l.Text.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries).Length;
 
             List<Near> all = new List<Near>(), near = new List<Near>();
@@ -46,6 +48,7 @@ namespace SuaPdf.Core
                 Near n = new Near { Away = Math.Abs(d.Dot(l.N)), A = oa + s, B = ob + s };
                 if (n.Away < 0.5 * l.Size) continue;
                 n.Space = WordSpace(o);
+                n.Stretched = IsStretched(o);
                 all.Add(n);
                 if (n.Away < 14 * l.Size && o.Size < l.Size * 1.6 && l.Size < o.Size * 1.6 && n.B > a && n.A < b) near.Add(n);
             }
@@ -62,12 +65,13 @@ namespace SuaPdf.Core
                 if (rb)
                 {
                     right++;
+                    anyStretched |= n.Stretched;
                     rightOff = Math.Min(rightOff, Math.Abs(n.B - b));
                     starts.Add(n.A);
                     width = Math.Max(width, n.B - n.A);
                 }
-                // Lines of the same length by chance have the same word spaces; justified ones have not.
-                if (la && rb && !(Math.Abs(n.Space - space) < 0.01 * l.Em)) both++;
+                // Lines of the same length by chance have word spaces as their fonts have them; justified ones have not.
+                if (la && rb && (stretched || n.Stretched) && !(Math.Abs(n.Space - space) < 0.01 * l.Em)) both++;
                 if (la || rb || Math.Abs(n.A + n.B - a - b) >= 2 * tol) continue;
                 center++;
                 centerOff = Math.Min(centerOff, Math.Abs(n.A + n.B - a - b) / 2);
@@ -75,11 +79,11 @@ namespace SuaPdf.Core
             if (right == 1 && rightOff > exact && !IsNumber(l.Text)) right = 0;
             if (center == 1 && centerOff > exact) center = 0;
 
-            if (words >= 3)
+            if (words >= 3 && !IsNumber(l.Text))
             {
                 if (both > 0) return Edge.Both;
                 // The indented first line of a justified paragraph is nearly as long as the lines that end where it ends.
-                if (right >= 2 && b - a > 0.75 * width && Densest(starts, tol) >= 2) return Edge.Both;
+                if (right >= 2 && anyStretched && b - a > 0.75 * width && Densest(starts, tol) >= 2) return Edge.Both;
             }
             if (right > left) return Edge.End;
             if (left > right) return Edge.Start;
@@ -125,6 +129,32 @@ namespace SuaPdf.Core
                 end = c.S1;
             }
             return n == 0 ? double.NaN : sum / n;
+        }
+
+        /// <summary>False when the words are just one ordinary space of their font apart. Text recognition fits whole lines by their width.</summary>
+        private static bool IsStretched(TextLine l)
+        {
+            double sum = 0, spaces = 0;
+            int n = 0, last = -1;
+            if (Math.Abs(l.First.State.Th - 1) > 0.001) return true;
+            for (int i = 0; i < l.Glyphs.Count; i++)
+            {
+                LineGlyph g = l.Glyphs[i];
+                if (g.Char.Text == " ")
+                {
+                    spaces += g.S1 - g.S0;
+                    continue;
+                }
+                if (last >= 0 && last < i - 1)
+                {
+                    LineGlyph p = l.Glyphs[last];
+                    sum += g.S0 - p.S1 - spaces - (p.Next - p.S1) * (i - last);
+                    n++;
+                }
+                last = i;
+                spaces = 0;
+            }
+            return n == 0 || Math.Abs(sum / n) > 0.02 * l.Em;
         }
 
         private static int Densest(List<double> v, double tol)

@@ -70,7 +70,7 @@ namespace SuaPdf.Core
 
         public static int FaceCount(byte[] data)
         {
-            if (data.Length > 12 && data[0] == 't' && data[1] == 't' && data[2] == 'c' && data[3] == 'f') return (data[8] << 24) | (data[9] << 16) | (data[10] << 8) | data[11];
+            if (data.Length >= 12 && data[0] == 't' && data[1] == 't' && data[2] == 'c' && data[3] == 'f') return (data[8] << 24) | (data[9] << 16) | (data[10] << 8) | data[11];
             return 1;
         }
 
@@ -419,10 +419,34 @@ namespace SuaPdf.Core
 
         public bool HasOutline(int gid)
         {
-            int off, len;
-            if (HasGlyf) return GlyphRange(gid, out off, out len) && len > 0;
+            if (HasGlyf) return Draws(gid, 0);
             CffFont c = Cff;
             return c != null && c.HasOutline(gid);
+        }
+
+        /// <summary>A glyph can also be put together from parts that are all empty, like a no-break space made from the space.</summary>
+        private bool Draws(int gid, int depth)
+        {
+            int off, len;
+            if (!GlyphRange(gid, out off, out len)) return false;
+            if (len < 10 || S16(off) >= 0 || depth > 8) return len < 10 || S16(off) != 0;
+            foreach (int part in Parts(off, len))
+                if (Draws(part, depth + 1)) return true;
+            return false;
+        }
+
+        /// <summary>Glyphs that a composite glyph is made of.</summary>
+        private IEnumerable<int> Parts(int off, int len)
+        {
+            int p = off + 10, flags;
+            do
+            {
+                if (p + 4 > off + len) yield break;
+                flags = U16(p);
+                yield return U16(p + 2);
+                p += 4 + ((flags & 1) != 0 ? 4 : 2) + ((flags & 8) != 0 ? 2 : (flags & 0x40) != 0 ? 4 : (flags & 0x80) != 0 ? 8 : 0);
+            }
+            while ((flags & 0x20) != 0);
         }
 
         private CffFont cff;
@@ -468,16 +492,8 @@ namespace SuaPdf.Core
                 int g = todo.Pop(), off, len;
                 if (g < 0 || g >= NumGlyphs || (!keep.Add(g) && g != 0)) continue;
                 if (!GlyphRange(g, out off, out len) || len < 10 || S16(off) >= 0) continue;
-                int p = off + 10, flags;
-                do
-                {
-                    if (p + 4 > off + len) break;
-                    flags = U16(p);
-                    int part = U16(p + 2);
+                foreach (int part in Parts(off, len))
                     if (!keep.Contains(part)) todo.Push(part);
-                    p += 4 + ((flags & 1) != 0 ? 4 : 2) + ((flags & 8) != 0 ? 2 : (flags & 0x40) != 0 ? 4 : (flags & 0x80) != 0 ? 8 : 0);
-                }
-                while ((flags & 0x20) != 0);
             }
 
             int count = keep.Max + 1;

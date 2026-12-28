@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Creates the small PDFs in tests/samples. Needs reportlab, pikepdf-free qpdf CLI and the Liberation/DejaVu fonts.
+"""Creates the small PDFs in tests/samples. Needs reportlab, fontTools, the qpdf CLI and the Liberation fonts.
 The results are committed, so this only has to run again when a sample changes."""
 import io
 import os
 import subprocess
 import sys
+import zlib
 
 from PIL import Image, ImageDraw
 from reportlab.lib.colors import Color, black, blue, red, white
@@ -269,6 +270,118 @@ def columns():
         f.write("\n".join(seen) + "\n")
 
 
+def browser():
+    """What browsers and the printer of Windows write: accents and digits whose meaning only a /Span tells, bold letters that are
+    drawn as a Type 3 font standing on its head, fonts that are numbered instead of named, and a broken ToUnicode table."""
+    from fontTools import subset
+    from fontTools.pens.basePen import BasePen
+    from fontTools.ttLib import TTFont as Font
+
+    serif, sans = LIB + "LiberationSerif-Regular.ttf", LIB + "LiberationSans-Bold.ttf"
+    pack = lambda d, b: b"<<" + d + b"/Filter/FlateDecode/Length %d>>\nstream\n" % len(z(b)) + z(b) + b"\nendstream"
+    z = lambda b: zlib.compress(b, 9)
+    extra, middle, marks = [], {}, "\u0300\u0301\u0302"
+
+    def add(obj):
+        extra.append(obj)
+        return b"%d 0 R" % (len(extra) + 4)
+
+    def composite(path, name, letters, unknown, names, wrong=None):
+        """An embedded font with glyph numbers as codes. Returns glyph number and width of every character, and the middle of accents."""
+        font = Font(path, recalcTimestamp=False)
+        cmap, size, order = font.getBestCmap(), font["head"].unitsPerEm, font.getGlyphID
+        gid = {ch: order(cmap[ord(ch)]) for ch in letters + unknown}
+        width = {ch: font["hmtx"][cmap[ord(ch)]][0] * 1000 / size for ch in gid}
+        middle.update((ch, (g.xMin + g.xMax) * 500 / size) for ch in gid if ch in marks for g in [font["glyf"][cmap[ord(ch)]]])
+        o = subset.Options(retain_gids=True, hinting=False, layout_features=[], notdef_outline=True, name_IDs=[1, 2, 3, 4, 5, 6] if names else [])
+        o.drop_tables += ["FFTM"] + ([] if names else ["OS/2", "post"])
+        cut = subset.Subsetter(o)
+        cut.populate(gids=list(gid.values()))
+        cut.subset(font)
+        del font["cmap"]
+        data = io.BytesIO()
+        font.save(data)
+        text = dict((ch, ch.encode("utf-16-be").hex()) for ch in letters)
+        text.update(wrong or {})
+        table = b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /X def /CMapType 2 def\n1 begincodespacerange <0000> <FFFF> endcodespacerange\n"
+        table += b"%d beginbfchar\n" % len(text) + b"".join(b"<%04X> <%s>\n" % (gid[ch], text[ch].encode()) for ch in text) + b"endbfchar\nendcmap end end"
+        file = add(pack(b"/Length1 %d" % len(data.getvalue()), data.getvalue()))
+        about = add(b"<</Type/FontDescriptor/FontName/%s/Flags 4/FontBBox[-200 -300 1200 1000]/ItalicAngle 0/Ascent 891/Descent -216/CapHeight 660/StemV 80/FontFile2 %s>>" % (name, file))
+        widths = b" ".join(b"%d[%.4g]" % (gid[ch], width[ch]) for ch in sorted(gid, key=gid.get))
+        kid = add(b"<</Type/Font/Subtype/CIDFontType2/BaseFont/%s/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/CIDToGIDMap/Identity/DW 0/W[%s]/FontDescriptor %s>>" % (name, widths, about))
+        return add(b"<</Type/Font/Subtype/Type0/BaseFont/%s/Encoding/Identity-H/DescendantFonts[%s]/ToUnicode %s>>" % (name, kid, add(pack(b"", table)))), gid, width
+
+    class Down(BasePen):
+        """Outlines as a content stream with the y axis pointing down."""
+        def __init__(self, glyphs):
+            BasePen.__init__(self, glyphs)
+            self.out = []
+        def put(self, op, *pts): self.out.append(" ".join("%d %d" % (x, -y) for x, y in pts) + " " + op)
+        def _moveTo(self, p): self.put("m", p)
+        def _lineTo(self, p): self.put("l", p)
+        def _curveToOne(self, a, b, c): self.put("c", a, b, c)
+        def _closePath(self): self.out.append("h")
+
+    def bold(path, name, letters):
+        """The same typeface made bold with a thick outline, for which there is no font file to embed."""
+        font = Font(path)
+        cmap, glyphs, size = font.getBestCmap(), font.getGlyphSet(), font["head"].unitsPerEm
+        procs, code, width = b"", {}, {}
+        for i, ch in enumerate(letters):
+            pen, g = Down(glyphs), glyphs[cmap[ord(ch)]]
+            g.draw(pen)
+            code[ch], width[ch] = i + 1, g.width * 1000 / size
+            body = "%d 0 0 500 %d -1900 d1 1 j 70 w %s B" % (g.width, g.width, " ".join(pen.out))
+            procs += b"/g%d %s" % (i + 1, add(pack(b"", body.encode())))
+        table = b"begincmap 1 begincodespacerange <00> <FF> endcodespacerange\n%d beginbfchar\n" % len(code)
+        table += b"".join(b"<%02X> <%s>\n" % (code[ch], ch.encode("utf-16-be").hex().encode()) for ch in code) + b"endbfchar endcmap"
+        about = add(b"<</Type/FontDescriptor/FontName/%s/Flags 4/ItalicAngle 0/FontWeight 400>>" % name)
+        return add(b"<</Type/Font/Subtype/Type3/FontMatrix[%.10f 0 0 -%.10f 0 0]/FontBBox[0 500 2048 -1900]/FirstChar 1/LastChar %d/Widths[%s]/Encoding<</Type/Encoding/Differences[1%s]>>/CharProcs<<%s>>/FontDescriptor %s/ToUnicode %s>>" % (
+            1 / size, 1 / size, len(code), b" ".join(b"%d" % (width[ch] * size / 1000) for ch in letters), b"".join(b"/g%d" % code[ch] for ch in letters), procs, about, add(pack(b"", table)))), code, width
+
+    seen, out = [], [".75 0 0 -.75 0 300 cm"]
+
+    def show(font, code, width, size, x, y, parts):
+        """Every glyph on its own. A part is text, or text with the characters whose glyphs really draw it."""
+        out.append("BT /%s %g Tf 1 0 0 -1 %g %g Tm" % (font, size, x, y))
+        at = pen = before = 0
+        for said, drawn in parts:
+            out.extend(["/Span<</ActualText <FEFF%s> >> BDC" % said.encode("utf-16-be").hex()] if said else [])
+            for ch in drawn:
+                # An accent goes over the middle of the letter before it.
+                x = pen - before / 2 - middle[ch] * size / 1000 if ch in marks else pen
+                out.append("%.6g 0 Td <%0*X> Tj" % (x - at, 2 if font == "F2" else 4, code[ch]))
+                at = x
+                if ch not in marks:
+                    before = width[ch] * size / 1000
+                    pen += before
+            out.extend(["EMC"] if said else [])
+        out.append("ET")
+
+    f1 = composite(serif, b"AAAAAA+LiberationSerif", "Hợp đồng số 15 viết bằng chữ có dấu rời Tệp cấu hình đã lưu Mã Việt-Nam Chữ ôêăo", marks + "fi2067.\u00A0", False)
+    accented = [("", "Hợp đ"), ("ồ", "ô\u0300"), ("", "ng s"), ("ố", "o\u0302\u0301"), ("", " 15 vi"), ("ế", "ê\u0301"), ("", "t b"), ("ằ", "ă\u0300"), ("", "ng chữ có dấu rời")]
+    show("F1", f1[1], f1[2], 20, 40, 50, accented)
+    show("F1", f1[1], f1[2], 20, 40, 90, [("", "Tệp cấu hình "), ("fi", "fi"), ("", " đã lưu")])
+    show("F1", f1[1], f1[2], 20, 40, 130, [("", "Mã số "), ("2", "2"), ("0", "0"), ("2", "2"), ("6", "6")])
+    show("F1", f1[1], f1[2], 20, 300, 90, [("7", "7"), (".", "."), (" ", "\u00A0"), ("", "Việt")])
+    # Where the font does tell, what is on the page counts and not what a program says instead of it.
+    show("F1", f1[1], f1[2], 20, 280, 130, [("", "Việt"), ("\u00AD", "-"), ("", "Nam")])
+    f2 = bold(serif, b"BAAAAA+LiberationSerif", "phần này in đậm")
+    show("F1", f1[1], f1[2], 20, 40, 170, [("", "Chữ có dấu, ".replace(",", ""))])
+    x = 40 + sum(f1[2][ch] for ch in "Chữ có dấu ") * 0.02
+    show("F2", f2[1], f2[2], 20, x, 170, [("", "phần này in đậm")])
+    f3 = composite(sans, b"CIDFont+F1", "In từ máy in của Windows", "", True)
+    show("F3", f3[1], f3[2], 20, 40, 210, [("", "In từ máy in của Windows")])
+    broken = {"A": "D8350041", "B": "FFFF", "C": "0043FFFE", "D": "FDD0", "E": "FDD00301", "G": "D835"}
+    f4 = composite(serif, b"CAAAAA+LiberationSerif", "Mã hỏng: ABCDEGH\u0301", "", False, broken)
+    show("F4", f4[1], f4[2], 20, 40, 250, [("", "Mã hỏng: ABCDE\u0301GH")])
+    seen += ["Hợp đồng số 15 viết bằng chữ có dấu rời", "Tệp cấu hình fi đã lưu", "Mã số 2026", "7. Việt", "Việt-Nam", "Chữ có dấu phần này in đậm", "In từ máy in của Windows", "Mã hỏng: ?????\u0301?H"]
+    used = b"<</Font<<" + b"".join(b"/F%d %s" % (i + 1, f[0]) for i, f in enumerate((f1, f2, f3, f4))) + b">>>>"
+    raw_pdf("trinh-duyet.pdf", "\n".join(out).encode(), used, extra)
+    with open(os.path.join(OUT, "trinh-duyet.txt"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(seen) + "\n")
+
+
 def qpdf(*args):
     r = subprocess.run(["qpdf"] + list(args))
     if r.returncode not in (0, 3):
@@ -298,6 +411,7 @@ if __name__ == "__main__":
     annotations()
     page_rotation()
     columns()
+    browser()
     variants()
     for n in sorted(os.listdir(OUT)):
         print("%8d %s" % (os.path.getsize(os.path.join(OUT, n)), n))

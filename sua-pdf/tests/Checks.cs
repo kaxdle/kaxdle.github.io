@@ -138,9 +138,10 @@ namespace SuaPdf.Tests
                         using (Bitmap b = Draw(d, p)) f2 = Bytes(b);
                         double diff = Difference(flat, f2);
                         // Text exactly between two pixel rows may round either way; a real shift shows at every scale.
-                        if (diff > 0.02) diff = Math.Min(diff, OtherScale(d, p, c));
+                        if (diff > 0.02) diff = Math.Min(diff, AtScale(d, p, c, 1.37));
                         worst = Math.Max(worst, diff);
-                        if (diff > 0.02) err = "image differs by " + diff.ToString("0.000", CultureInfo.InvariantCulture) + "%";
+                        if (diff > 0.02) err = "image differs by " + diff.ToString("0.000", CultureInfo.InvariantCulture) + "%" + Where(flat, f2, original.Width, p, m, after)
+                            + "\n    at other scales: " + string.Join(" ", Array.ConvertAll(new[] { 1.0, 1.13, 1.21, 1.46, 1.61, 1.74, 1.87, 2.0 }, s => AtScale(d, p, c, s).ToString("0.000", CultureInfo.InvariantCulture)));
                     }
                     if (err != null)
                     {
@@ -160,12 +161,36 @@ namespace SuaPdf.Tests
             return bad == 0 ? 0 : 1;
         }
 
-        private static double OtherScale(PdfDocument d, PdfPage p, ChangeSet c)
+        /// <summary>Which part of the page looks different, and how far the text there has moved. For pages that are not turned or cut.</summary>
+        private static string Where(byte[] a, byte[] b, int width, PdfPage page, PageModel before, PageModel after)
+        {
+            double w, h;
+            page.DisplaySize(out w, out h);
+            RectD px = RectD.Empty;
+            for (int i = 0; i + 3 < a.Length; i += 4)
+                if (Math.Abs(a[i] - b[i]) > 48 || Math.Abs(a[i + 1] - b[i + 1]) > 48 || Math.Abs(a[i + 2] - b[i + 2]) > 48) px.Add(new PointD(i / 4 % width, i / 4 / width));
+            double k = w / width;
+            RectD r = new RectD(px.X0 * k, h - (px.Y1 + 1) * k, (px.X1 + 1) * k, h - px.Y0 * k);
+            StringBuilder s = new StringBuilder(string.Format(CultureInfo.InvariantCulture, ", in {0:0.#},{1:0.#} to {2:0.#},{3:0.#}", r.X0, r.Y0, r.X1, r.Y1));
+            int shown = 0;
+            for (int i = 0; i < before.Texts.Count && i < after.Texts.Count && shown < 6; i++)
+            {
+                TextOp t = before.Texts[i], u = after.Texts[i];
+                if (t.Glyphs.Length == 0 || !t.Bounds.Overlaps(r)) continue;
+                Matrix x = t.ToPage, y = u.ToPage;
+                s.AppendFormat(CultureInfo.InvariantCulture, "\n    {0} {1} '{2}' {3:R} {4:R} {5:R} {6:R} {7:R} {8:R} moved {9:0.#######}/{10:0.#######} turned {11:0.#######}", t.State.Font.Subtype, t.State.Font.Name,
+                    string.Concat(Array.ConvertAll(t.Glyphs, g => g.Char.Text)), x.A, x.B, x.C, x.D, x.E, x.F, y.E - x.E, y.F - x.F, Math.Max(Math.Abs(y.A - x.A) + Math.Abs(y.B - x.B), Math.Abs(y.C - x.C) + Math.Abs(y.D - x.D)));
+                shown++;
+            }
+            return s.ToString();
+        }
+
+        private static double AtScale(PdfDocument d, PdfPage p, ChangeSet c, double scale)
         {
             byte[] now, before;
-            using (Bitmap b = Draw(d, p, 1.37)) now = Bytes(b);
+            using (Bitmap b = Draw(d, p, scale)) now = Bytes(b);
             d.Undo(c);
-            using (Bitmap b = Draw(d, p, 1.37)) before = Bytes(b);
+            using (Bitmap b = Draw(d, p, scale)) before = Bytes(b);
             d.Redo(c);
             return Difference(before, now);
         }
