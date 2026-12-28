@@ -24,7 +24,7 @@ Mở nhiều file
 
 Sửa chữ
 -------
-- Bấm vào dòng chữ, sửa trong khung nhỏ hiện ra rồi bấm Enter. Esc để bỏ, Tab sang dòng kế tiếp.
+- Bấm vào dòng chữ, sửa trong khung nhỏ hiện ra rồi bấm Enter. Esc để bỏ, Tab sang dòng kế tiếp, Shift+Tab về dòng trước.
 - Xoá hết chữ trong khung là xoá dòng đó.
 - Kéo dòng chữ để di chuyển, kéo góc để đổi cỡ, kéo nút tròn để xoay. Giữ Alt để không hít vào hàng lối.
 - Chữ chéo, chữ xoay sửa y như chữ thường.

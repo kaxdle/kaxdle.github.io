@@ -50,7 +50,12 @@ namespace SuaPdf.Tests
             EditSession s = new EditSession(file, data, string.IsNullOrEmpty(password) ? null : password, EditChecks.Library);
             int[] pages = new int[Math.Min(most, s.PageCount)];
             for (int i = 0; i < pages.Length; i++) pages[i] = i;
-            foreach (int p in pages) Pick(s.Model(p));
+            foreach (int p in pages)
+            {
+                Pick(s.Model(p));
+                Order(s.Model(p));
+                Through(s, p, s.Model(p));
+            }
 
             Random r = new Random(7);
             string[] first = Look(s, pages);
@@ -152,6 +157,47 @@ namespace SuaPdf.Tests
             foreach (char c in part)
                 if (c != ' ' && (at = whole.IndexOf(c, at + 1)) < 0) return false;
             return true;
+        }
+
+        /// <summary>The Tab key goes from line to line, also from the place of a line that is not there any more.</summary>
+        private static void Order(PageModel m)
+        {
+            int page = m.Page.Index + 1;
+            List<TextLine> all = ReadingOrder.Of(m);
+            HashSet<TextLine> seen = new HashSet<TextLine>(all);
+            Expect(seen.Count == all.Count, "page {0}: a line comes twice in the order", page);
+            foreach (TextLine l in m.Lines)
+                Expect(l.Hidden || l.Text.Trim().Length == 0 || seen.Contains(l) || l.Twins.Exists(seen.Contains), "page {0}: '{1}' is not in the order", page, l.Text);
+            Matrix d = m.Page.ToDisplay;
+            for (int i = 1; i < all.Count; i++)
+            {
+                PointD a = d.Apply(all[i - 1].Origin), b = d.Apply(all[i].Origin);
+                double level = 0.4 * Math.Max(all[i - 1].Size, all[i].Size) + 1e-6;
+                Expect(b.Y > a.Y - level && (b.X >= a.X || b.Y > a.Y), "page {0}: '{1}' comes after '{2}'", page, all[i].Text, all[i - 1].Text);
+            }
+            for (int i = 0; i < all.Count; i += 1 + all.Count / 50)
+            {
+                TextLine l = all[i];
+                List<TextLine> with = ReadingOrder.Of(m, l.Origin, l.Size);
+                int at = with.IndexOf(null), other = at < 0 ? -1 : with.FindIndex(delegate(TextLine x) { return x == l; });
+                bool near = at >= 0;
+                for (int k = Math.Min(at, other) + 1; near && k < Math.Max(at, other); k++) near = with[k] != null && (with[k].Origin - l.Origin).Length < 1e-6;
+                with.Remove(null);
+                bool same = with.Count == all.Count;
+                for (int k = 0; same && k < all.Count; k++) same = with[k] == all[k] || (with[k].Origin - all[k].Origin).Length < 1e-6;
+                Expect(near && same, "page {0}: the place of '{1}' is not found again", page, l.Text);
+            }
+        }
+
+        /// <summary>What is laid over the faded page has every letter of it.</summary>
+        private static void Through(EditSession s, int page, PageModel m)
+        {
+            int version, letters = 0, drawn = 0;
+            foreach (TextOp t in m.Texts)
+                if (!t.Hidden) letters += t.Glyphs.Length;
+            PdfDocument d = PdfDocument.Load(s.TextFile(page, 0xD9480F, 0x1D4ED8, out version), null);
+            foreach (TextOp t in PageParser.Parse(d, d.Pages[0]).Texts) drawn += t.Glyphs.Length;
+            Expect(letters == drawn, "page {0}: {1} of {2} letters are there when looking through", page + 1, drawn, letters);
         }
 
         /// <summary>Everything that can be seen can also be clicked.</summary>

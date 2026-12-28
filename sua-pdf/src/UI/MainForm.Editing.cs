@@ -475,24 +475,19 @@ namespace SuaPdf.UI
             double size = chosen[0].Line.Size;
             Settle();
             PageModel m = session.Model(Page);
-            List<Layer> all = new List<Layer>();
-            foreach (TextLine l in m.Lines)
-                if (!l.Hidden && l.Text.Trim().Length > 0) all.Add(new Layer(l) { Covered = l.Covered });
-            if (all.Count == 0) return;
-            Matrix d = m.Page.ToDisplay;
-            all.Sort(delegate(Layer a, Layer b) { return InOrder(d.Apply(a.Line.Origin), d.Apply(b.Line.Origin), Math.Min(a.Line.Size, b.Line.Size)); });
-            int i = chosen.Count == 1 ? all.FindIndex(delegate(Layer l) { return l.Is(chosen[0]); }) : -1;
+            List<TextLine> all = ReadingOrder.Of(m);
+            int i = chosen.Count == 1 ? all.IndexOf(chosen[0].Line) : -1;
             if (i < 0)
             {
                 // It was deleted, or written anew over a scanned page: go on from its place.
-                PointD place = d.Apply(from) + new PointD(size / 2, 0);
-                i = all.FindLastIndex(delegate(Layer l) { return InOrder(d.Apply(l.Line.Origin), place, Math.Min(l.Line.Size, size)) <= 0; });
-                if (by < 0 && (i < 0 || (all[i].Line.Origin - from).Length > size)) i++;
+                all = ReadingOrder.Of(m, from, size);
+                all.RemoveAll(delegate(TextLine l) { return l != null && (l.Origin - from).Length < size / 2; });
+                i = all.IndexOf(null);
+                if (all.Count == 1) return;
             }
-            Choose(m, all[(i + by + all.Count) % all.Count], -1);
+            TextLine next = all[(i + by + all.Count) % all.Count];
+            Choose(m, new Layer(next) { Covered = next.Covered }, -1);
         }
-
-        private static int InOrder(PointD a, PointD b, double size) { return Math.Abs(a.Y - b.Y) > 0.4 * size ? a.Y.CompareTo(b.Y) : a.X.CompareTo(b.X); }
 
         // ---------------------------------------------------------------- the change in progress
 

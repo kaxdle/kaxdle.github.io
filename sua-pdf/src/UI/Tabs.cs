@@ -85,10 +85,15 @@ namespace SuaPdf.UI
                 foreach (int w in wide) all += Math.Min(w, longest) + Theme.Px(3);
                 if (all <= room) break;
             }
+            bool many = longest == least;
+            if (many)
+            {
+                // Not all of them can be seen at once anyway, so the names may as well be readable.
+                longest = Theme.Px(170);
+                room -= Theme.Px(52);
+            }
             all = 0;
             foreach (int w in wide) all += Math.Min(w, longest) + Theme.Px(3);
-            bool many = all > room;
-            if (many) room -= Theme.Px(52);
             int x = edge;
             for (int i = 0; i < tabs.Count; i++)
             {
