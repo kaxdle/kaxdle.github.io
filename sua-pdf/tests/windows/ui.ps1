@@ -426,6 +426,11 @@ function Expect([string[]]$texts, [string]$in = $file) {
         else { $script:failed++; "  WRONG in the saved file: '$t' is $(if ($gone) { 'still there' } else { 'missing' })"; $dump | Select-Object -First 60 }
     }
 }
+function Expect-Title([string]$title) {
+    $p.Refresh()
+    if ($p.MainWindowTitle -ne $title) { throw "The title is '$($p.MainWindowTitle)' instead of '$title'" }
+    "  title: $title"
+}
 function Try-Part([string]$name, [scriptblock]$what) {
     "---- $name"
     try { . $what }
@@ -581,6 +586,7 @@ Try-Part 'password' {
     [Ui]::Press($ENTER)
     Start-Sleep -Milliseconds 700
     Shot 'opened'
+    Expect-Title 'mat-khau.pdf - SuaPDF'
     Stop-App
 }
 Try-Part 'open' {
@@ -598,6 +604,7 @@ Try-Part 'open' {
     [Ui]::Press($ENTER)
     Start-Sleep -Milliseconds 700
     Shot 'open-done'
+    Expect-Title 'mo-file.pdf - SuaPDF'
     Stop-App
 }
 # A file that the browser of Windows made, with the real fonts of Windows.
@@ -784,11 +791,13 @@ foreach ($percent in 125, 150) {
         Stop-App
         Expect 'Đã sửa chữ dưới tấm ảnh', '-Chữ nằm dưới một tấm ảnh'
         Start-App 'mahoa-aes256.pdf' "phong-to-mat-khau-$percent.pdf"
-        Shot "enlarged-$percent-password"
+        [Ui]::From('Mở', 20, -28 * $zoom)
         [Ui]::Type('mo')
+        Shot "enlarged-$percent-password"
         [Ui]::Press($ENTER)
         Start-Sleep -Milliseconds 700
         Shot "enlarged-$percent-opened"
+        Expect-Title "phong-to-mat-khau-$percent.pdf - SuaPDF"
         Stop-App
     }
 }
