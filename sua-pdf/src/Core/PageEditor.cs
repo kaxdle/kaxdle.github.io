@@ -144,11 +144,15 @@ namespace SuaPdf.Core
         public void ChangeLine(TextLine line, LineChange change)
         {
             Edge keep = change.Keep == Edge.Auto ? Alignment.Guess(model, line) : change.Keep;
-            result.At = change.Move.Apply(line.At(keep == Edge.Center ? (line.Start + line.End) / 2 : keep == Edge.End ? line.End : line.Start, 0));
+            double from, to;
+            if (!line.Ink(out from, out to)) from = to = line.Start;
+            PointD anchor = line.At(keep == Edge.Center ? (from + to) / 2 : keep == Edge.End ? to : from, 0);
+            Matrix move = change.Scale == 1 ? change.Move : Matrix.ScaleAt(change.Scale, anchor) * change.Move;
+            result.At = move.Apply(anchor);
             foreach (TextLine l in WithTwins(line))
             {
                 LineLayout layout = new LineLayout(model, l, change, keep, library, embedded, result.Notes);
-                Look look = new Look { Move = change.Move, Color = change.Color, Alpha = change.Alpha, Squeeze = layout.Squeeze, ToFront = change.ToFront };
+                Look look = new Look { Move = move, Color = change.Color, Alpha = change.Alpha, Squeeze = layout.Squeeze, ToFront = change.ToFront };
                 Take(l);
                 foreach (Placed p in layout.Glyphs)
                 {
@@ -341,8 +345,8 @@ namespace SuaPdf.Core
                 RectD all = s.Kind == ShapeKind.Shading ? RectD.Infinite : s.Quad.Bounds, seen = all.Intersect(state.OwnClip);
                 Quad target = Quad.FromRect(s.Kind == ShapeKind.Shading ? s.Bounds : seen, move);
                 SaveFrame frame = FindRoom(state, s.Frame, seen, target.Bounds);
-                bool leave = LeavesCrop(s.Container, s, target.Bounds);
-                GrowBoxes(s.Container, new[] { target });
+                bool worse = !seen.Inflate(Slack).Contains(target.Bounds), leave = worse && LeavesCrop(s.Container, s, target.Bounds);
+                if (worse) GrowBoxes(s.Container, new[] { target });
                 Matrix there = leave ? s.Container.StartCtm : frame != null ? frame.Saved.Ctm : Matrix.Identity;
                 if ((leave || frame != null) && there.TryInvert(out inv))
                 {
@@ -498,8 +502,9 @@ namespace SuaPdf.Core
                         f.MarkTail |= p.Mark;
                         continue;
                     }
-                    bool leave = LeavesCrop(t.Container, t, look.After);
-                    GrowBoxes(t.Container, area);
+                    // What was cut off before the edit may stay so, as long as it does not get worse.
+                    bool worse = !look.Before.Inflate(Slack).Contains(look.After), leave = worse && LeavesCrop(t.Container, t, look.After);
+                    if (worse) GrowBoxes(t.Container, area);
                     if (leave)
                     {
                         Standalone(d.Tail, d, t, part, look, t.Container.StartCtm);
@@ -522,12 +527,15 @@ namespace SuaPdf.Core
             }
         }
 
+        /// <summary>Font size that makes another font of the document look as big as the operator's own.</summary>
+        internal static double OwnSize(TextOp t, DocFont f) { return t.State.FontSize * t.State.Font.EmScale / f.Font.EmScale; }
+
         /// <summary>Glyph width in text space, spacing excluded.</summary>
         private static double Advance(TextOp t, Show g)
         {
             GState s = t.State;
             if (g.Font != null) return g.Font.Width(g.Gid) * s.FontSize * s.Font.EmScale * s.Th;
-            if (g.Own != null) return g.Char.Width * s.FontSize * s.Font.EmScale * s.Th;
+            if (g.Own != null) return g.Char.Width * OwnSize(t, g.Own) * s.Th;
             return s.Font.Vertical ? -g.Char.AdvanceY * s.FontSize : g.Char.Width * s.FontSize * s.Th;
         }
 
@@ -609,17 +617,16 @@ namespace SuaPdf.Core
         }
 
         /// <summary>Text space distance covered by a TJ number of -1000 (or +1000 when writing vertically).</summary>
-        private static double Em(TextOp t, bool foreign, double squeeze)
+        private static double Em(TextOp t, double size, double squeeze)
         {
             GState s = t.State;
-            double em = s.FontSize * (foreign ? s.Font.EmScale : 1);
-            return s.Font.Vertical ? -em : em * s.Th * squeeze;
+            return s.Font.Vertical ? -size : size * s.Th * squeeze;
         }
 
         /// <summary>Moves the pen by a distance in text space without showing anything.</summary>
         private static void Jump(ByteWriter w, TextOp t, double by)
         {
-            double em = Em(t, false, 1), n = em == 0 ? 0 : Math.Round(-by * 1000 / em, 3);
+            double em = Em(t, t.State.FontSize, 1), n = em == 0 ? 0 : Math.Round(-by * 1000 / em, 3);
             if (Math.Abs(n) >= 0.02) w.Raw("[").Num(n).Raw("] TJ");
         }
 
@@ -637,7 +644,9 @@ namespace SuaPdf.Core
                 int color = look == null || !inPlace ? -1 : look.Color;
                 Look moved = canMove && look != null && !look.Move.IsIdentity ? look : null;
                 // Some Type 3 fonts are drawn upside down and turned over by the text matrix; a normal font is not.
-                bool foreign = g.Font != null || g.Own != null, mirrored = foreign && s.Font.UpSign < 0, place = moved != pen.Moved || mirrored != pen.Mirrored || double.IsNaN(pen.X);
+                double upSign = g.Font != null ? 1 : g.Own != null ? g.Own.Font.UpSign : s.Font.UpSign;
+                double size = g.Font != null ? s.FontSize * s.Font.EmScale : g.Own != null ? OwnSize(t, g.Own) : s.FontSize;
+                bool mirrored = upSign != s.Font.UpSign, place = moved != pen.Moved || mirrored != pen.Mirrored || double.IsNaN(pen.X);
 
                 if (open && (place || g.Font != pen.Font || g.Own != pen.Own || squeeze != pen.Squeeze || color != pen.Color || alpha != pen.Alpha))
                 {
@@ -657,8 +666,8 @@ namespace SuaPdf.Core
                 }
                 if (g.Font != pen.Font || g.Own != pen.Own)
                 {
-                    if (g.Font != null) w.Name(FontName(d, g.Font)).Byte(' ').Num(s.FontSize * s.Font.EmScale).Raw(" Tf ");
-                    else if (g.Own != null) w.Name(AddResource(d, "Font", g.Own.Ref, "SPf")).Byte(' ').Num(s.FontSize * s.Font.EmScale).Raw(" Tf ");
+                    if (g.Font != null) w.Name(FontName(d, g.Font)).Byte(' ').Num(size).Raw(" Tf ");
+                    else if (g.Own != null) w.Name(AddResource(d, "Font", g.Own.Ref, "SPf")).Byte(' ').Num(size).Raw(" Tf ");
                     else OwnFont(w, d, t);
                     pen.Font = g.Font;
                     pen.Own = g.Own;
@@ -672,7 +681,7 @@ namespace SuaPdf.Core
 
                 if (!open) w.Byte('[');
                 open = true;
-                double em = Em(t, foreign, squeeze), adj = em == 0 ? 0 : Math.Round((pen.X - g.X) * 1000 / em, 2);
+                double em = Em(t, size, squeeze), adj = em == 0 ? 0 : Math.Round((pen.X - g.X) * 1000 / em, 2);
                 if (adj != 0)
                 {
                     Flush(w, run);

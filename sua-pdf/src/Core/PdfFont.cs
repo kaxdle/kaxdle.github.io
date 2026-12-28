@@ -86,7 +86,7 @@ namespace SuaPdf.Core
             this.doc = doc;
             Dict = dict;
             Subtype = doc.GetName(dict, "Subtype") ?? "Type1";
-            string baseName = doc.GetName(dict, "BaseFont") ?? doc.GetName(dict, "Name") ?? "";
+            string baseName = NameOf(doc, dict);
             Name = PlainName(baseName);
             IsSubset = Name != baseName;
             IsComposite = Subtype == "Type0";
@@ -124,6 +124,13 @@ namespace SuaPdf.Core
             if (!IsComposite) ReadSimple(descriptor);
             ReadStyle(descriptor, flags);
             ReadHeights(descriptor);
+        }
+
+        /// <summary>The name as stored. Type 3 fonts often carry it only in their descriptor.</summary>
+        public static string NameOf(PdfDocument doc, PdfDict font)
+        {
+            PdfDict descriptor = doc.GetDict(font, "FontDescriptor");
+            return doc.GetName(font, "BaseFont") ?? (descriptor == null ? null : doc.GetName(descriptor, "FontName")) ?? doc.GetName(font, "Name") ?? "";
         }
 
         /// <summary>Font name without the tag that marks a subset.</summary>
@@ -539,7 +546,7 @@ namespace SuaPdf.Core
             if (reverse.TryGetValue(text, out c)) return c;
             // Characters already on the page always work, including ones without a known meaning.
             foreach (FontChar k in chars.Values)
-                if (k.Text == text) return k;
+                if (k.Text == text && Shows(k)) return k;
             if (IsComposite && encoding.CidsUnknown && !IsEmbedded)
             {
                 int code = encoding.CodeForText(text);
@@ -563,16 +570,36 @@ namespace SuaPdf.Core
                     for (int g = 1; g < cff.Names.Count; g++) codes.Add(g);
                 codes.Sort();
             }
-            foreach (int code in codes)
-            {
-                // Fonts with separate marks have upper and lower case marks that decode to the same text.
-                string t = Normalize(legacy != null && legacy.UsesMarks ? PlainTextOf(code) : TextOf(code));
-                if (t == null || reverse.ContainsKey(t) || !HasGlyph(code, t)) continue;
-                reverse[t] = Char(code, IsComposite ? encoding.LengthOf(code) : 1);
-            }
+            // Codes that stand for a character directly come first; a tab is only a poor substitute for a space.
+            for (int pass = 0; pass < 2; pass++)
+                foreach (int code in codes)
+                {
+                    // Fonts with separate marks have upper and lower case marks that decode to the same text.
+                    string raw = legacy != null && legacy.UsesMarks ? PlainTextOf(code) : TextOf(code), t = Normalize(raw);
+                    if (t == null || (raw == t) != (pass == 0) || reverse.ContainsKey(t) || !HasGlyph(code, t)) continue;
+                    reverse[t] = Char(code, IsComposite ? encoding.LengthOf(code) : 1);
+                }
         }
 
-        private bool HasGlyph(int code, string text)
+        /// <summary>
+        /// False when the embedded font has no drawing for a character that is on the page: it shows as
+        /// nothing or as a box. Typical for files edited by programs that do not check the font.
+        /// </summary>
+        public bool Shows(FontChar c) { return !IsEmbedded || c.Text.Trim().Length == 0 || HasOutline(c.Code, c.Text); }
+
+        /// <summary>Width of a character in em; NaN when the font does not have it.</summary>
+        public double WidthOf(char ch)
+        {
+            FontChar[] c = Encode(ch.ToString());
+            if (c == null) return double.NaN;
+            double w = 0;
+            foreach (FontChar k in c) w += k.Width;
+            return w / EmScale;
+        }
+
+        private bool HasGlyph(int code, string text) { return (IsComposite || Subtype == "Type3" || !IsEmbedded || Listed(code)) && HasOutline(code, text); }
+
+        private bool HasOutline(int code, string text)
         {
             bool blank = text == " ";
             if (Subtype == "Type3") return names[code] != null && charProcs != null && charProcs.Has(names[code]);
@@ -597,7 +624,6 @@ namespace SuaPdf.Core
                 }
                 return false;
             }
-            if (!Listed(code)) return false;
             if (type1 != null) return names[code] != null && type1.Glyphs.Contains(names[code]);
             if (cff != null)
             {

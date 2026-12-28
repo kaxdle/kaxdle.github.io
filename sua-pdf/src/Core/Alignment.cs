@@ -24,14 +24,16 @@ namespace SuaPdf.Core
     {
         private struct Near
         {
-            public double Away, A, B;
+            public double Away, A, B, Space;
         }
 
         public static Edge Guess(PageModel m, TextLine l)
         {
             double a, b;
             if (!l.Ink(out a, out b)) return Edge.Start;
-            double tol = Math.Max(0.35, 0.05 * l.Size);
+            // Rounded letter widths add up, but a lone neighbour that is merely close may be so by chance.
+            double tol = Math.Max(0.35, 0.05 * l.Size), exact = 0.1 + 0.0002 * l.Size * l.Clusters.Count;
+            double space = WordSpace(l);
             int words = l.Text.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries).Length;
 
             List<Near> all = new List<Near>(), near = new List<Near>();
@@ -43,6 +45,7 @@ namespace SuaPdf.Core
                 double s = d.Dot(l.U);
                 Near n = new Near { Away = Math.Abs(d.Dot(l.N)), A = oa + s, B = ob + s };
                 if (n.Away < 0.5 * l.Size) continue;
+                n.Space = WordSpace(o);
                 all.Add(n);
                 if (n.Away < 14 * l.Size && o.Size < l.Size * 1.6 && l.Size < o.Size * 1.6 && n.B > a && n.A < b) near.Add(n);
             }
@@ -50,7 +53,7 @@ namespace SuaPdf.Core
             if (near.Count > 8) near.RemoveRange(8, near.Count - 8);
 
             int left = 0, right = 0, center = 0, both = 0;
-            double width = 0;
+            double width = 0, rightOff = double.MaxValue, centerOff = double.MaxValue;
             List<double> starts = new List<double>();
             foreach (Near n in near)
             {
@@ -59,12 +62,18 @@ namespace SuaPdf.Core
                 if (rb)
                 {
                     right++;
+                    rightOff = Math.Min(rightOff, Math.Abs(n.B - b));
                     starts.Add(n.A);
                     width = Math.Max(width, n.B - n.A);
                 }
-                if (la && rb) both++;
-                if (!la && !rb && Math.Abs(n.A + n.B - a - b) < 2 * tol) center++;
+                // Lines of the same length by chance have the same word spaces; justified ones have not.
+                if (la && rb && !(Math.Abs(n.Space - space) < 0.01 * l.Em)) both++;
+                if (la || rb || Math.Abs(n.A + n.B - a - b) >= 2 * tol) continue;
+                center++;
+                centerOff = Math.Min(centerOff, Math.Abs(n.A + n.B - a - b) / 2);
             }
+            if (right == 1 && rightOff > exact && !IsNumber(l.Text)) right = 0;
+            if (center == 1 && centerOff > exact) center = 0;
 
             if (words >= 3)
             {
@@ -75,7 +84,7 @@ namespace SuaPdf.Core
             if (right > left) return Edge.End;
             if (left > right) return Edge.Start;
             // Lines of the very same length say nothing; one of another length with the same middle does.
-            if ((center > 0 && left == both) || InCell(m, l, a, b, tol)) return Edge.Center;
+            if ((center > 0 && left == right) || InCell(m, l, a, b, tol)) return Edge.Center;
             // Amounts with the same number of digits line up on both sides.
             if (left > 0) return IsNumber(l.Text) ? Edge.End : Edge.Start;
 
@@ -92,6 +101,30 @@ namespace SuaPdf.Core
             if (atLeft < 3 || b - a > 0.85 * (rightMargin - leftMargin)) return Edge.Start;
             if (atRight >= 3 && Math.Abs(a + b - leftMargin - rightMargin) < 3 * tol) return Edge.Center;
             return Edge.Start;
+        }
+
+        /// <summary>Average distance between words; NaN for a single word.</summary>
+        private static double WordSpace(TextLine l)
+        {
+            double sum = 0, end = double.NaN;
+            int n = 0;
+            bool blank = false;
+            foreach (Cluster c in l.Clusters)
+            {
+                if (c.Text == " ")
+                {
+                    blank = true;
+                    continue;
+                }
+                if (blank && !double.IsNaN(end))
+                {
+                    sum += c.S0 - end;
+                    n++;
+                }
+                blank = false;
+                end = c.S1;
+            }
+            return n == 0 ? double.NaN : sum / n;
         }
 
         private static int Densest(List<double> v, double tol)
@@ -122,7 +155,8 @@ namespace SuaPdf.Core
             foreach (char c in s)
                 if (char.IsDigit(c)) digits++;
                 else if (char.IsLetter(c)) other++;
-            return digits > 0 && digits >= other;
+            // An amount may carry a unit, but a phone number behind a label is ordinary text.
+            return digits > 0 && other <= 3;
         }
 
         /// <summary>True when the line sits in the middle between two upright edges, as in a table cell or a button.</summary>

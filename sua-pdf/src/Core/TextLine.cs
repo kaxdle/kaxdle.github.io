@@ -85,6 +85,31 @@ namespace SuaPdf.Core
             return to >= from;
         }
 
+        /// <summary>True for a character that the page cannot show because the embedded font lacks its glyph.</summary>
+        public bool IsBroken(int cluster)
+        {
+            Cluster c = Clusters[cluster];
+            if (c.Text.Length == 1 && c.Text[0] >= '\uE000' && c.Text[0] <= '\uF8FF') return false;
+            for (int i = c.First; i < c.First + c.Count; i++)
+            {
+                GState s = Glyphs[i].Op.State;
+                if (s.Tr != 3 && s.Tr != 7 && !s.Font.Shows(Glyphs[i].Char)) return true;
+            }
+            return false;
+        }
+
+        /// <summary>Text of the characters that the page cannot show.</summary>
+        public string Broken
+        {
+            get
+            {
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < Clusters.Count; i++)
+                    if (IsBroken(i)) sb.Append(Clusters[i].Text);
+                return sb.ToString();
+            }
+        }
+
         /// <summary>Position along the line of the caret in front of character <paramref name="index"/> of <see cref="Text"/>.</summary>
         public double CaretAt(int index)
         {
@@ -158,8 +183,9 @@ namespace SuaPdf.Core
             {
                 if (i < t.Glyphs.Length)
                 {
-                    double gap = (t.Glyphs[i].X - t.Glyphs[i - 1].X - t.Glyphs[i - 1].Adv) * sign * k;
-                    if ((gap < MaxGap * em && gap > -MaxOverlap * em) || IsMark(t.Glyphs[i].Char.Text)) continue;
+                    Glyph p = t.Glyphs[i - 1];
+                    double gap = (t.Glyphs[i].X - p.X - p.Adv) * sign * k;
+                    if (IsNext(gap, p.Char.Text, p.Adv * sign * k, em) || IsMark(t.Glyphs[i].Char.Text)) continue;
                 }
                 TextLine l = new TextLine
                 {
@@ -182,6 +208,15 @@ namespace SuaPdf.Core
                 yield return l;
                 from = i;
             }
+        }
+
+        /// <summary>
+        /// Tells whether a glyph at this distance goes on with the line. Taking back a space is common:
+        /// word spacing set wide for one line and corrected afterwards.
+        /// </summary>
+        private static bool IsNext(double gap, string before, double advance, double em)
+        {
+            return gap < MaxGap * em && gap > -MaxOverlap * em - (before == " " ? Math.Max(0, advance) : 0);
         }
 
         private static bool IsMark(string s)
@@ -207,8 +242,8 @@ namespace SuaPdf.Core
             if (!SameDirection(a, b)) return false;
             if (Math.Abs((b.Origin - a.Origin).Dot(a.N)) > MaxBaselineShift * Math.Min(a.Size, b.Size)) return false;
             double em = Math.Max(a.Em, b.Em), gap = GapBetween(a, b);
-            if (gap >= MaxGap * em) return false;
-            return gap > -MaxOverlap * em || (IsMark(b.Glyphs[0].Char.Text) && gap > -1.2 * em);
+            LineGlyph last = a.Glyphs[a.Glyphs.Count - 1];
+            return IsNext(gap, last.Char.Text, last.Next - last.S0, em) || (IsMark(b.Glyphs[0].Char.Text) && gap > -1.2 * em && gap < 0);
         }
 
         private static void Append(TextLine a, TextLine b)

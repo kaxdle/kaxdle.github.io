@@ -376,7 +376,7 @@ namespace SuaPdf.Core
                 foreach (KeyValuePair<string, PdfObj> kv in all.Map)
                 {
                     PdfDict d = Doc.Resolve(kv.Value) as PdfDict;
-                    if (d == null || !seen.Add(d) || FontLibrary.Key(PdfFont.PlainName(Doc.GetName(d, "BaseFont"))) != key) continue;
+                    if (d == null || !seen.Add(d) || FontLibrary.Key(PdfFont.PlainName(PdfFont.NameOf(Doc, d))) != key) continue;
                     PdfFont f = Doc.FontFor(d);
                     if (Replaceable(f)) r.Add(Remember(f, kv.Value));
                 }
@@ -401,7 +401,7 @@ namespace SuaPdf.Core
             return r;
         }
 
-        /// <summary>Glyphs of this font can be mixed with those of another one at the same font size.</summary>
-        internal static bool Replaceable(PdfFont f) { return !f.Vertical && f.Subtype != "Type3"; }
+        /// <summary>Glyphs of this font can be mixed with those of another one.</summary>
+        internal static bool Replaceable(PdfFont f) { return !f.Vertical; }
     }
 }

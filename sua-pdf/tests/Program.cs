@@ -46,6 +46,21 @@ namespace SuaPdf.Tests
                             foreach (TextLine l in m.Lines) Console.WriteLine("{0,-7}{1}", Alignment.Guess(m, l), l.Text);
                             return 0;
                         }
+                    case "broken":
+                        {
+                            PdfDocument d = PdfDocument.Load(File.ReadAllBytes(args[1]));
+                            int lines = 0, bad = 0;
+                            for (int i = 0; i < d.Pages.Count && i < 5; i++)
+                                foreach (TextLine l in PageParser.Parse(d, d.Pages[i]).Lines)
+                                {
+                                    lines++;
+                                    if (l.Broken.Length == 0 || l.Hidden) continue;
+                                    bad++;
+                                    Console.WriteLine("page {0} [{1} {2}] '{3}' in '{4}'", i + 1, l.Font.Subtype, l.Font.Name, l.Broken, l.Text);
+                                }
+                            Console.WriteLine("{0}: {1} lines, {2} problems", Path.GetFileName(args[1]), lines, bad);
+                            return bad == 0 ? 0 : 1;
+                        }
                     case "bench":
                         return Bench(args[1], args.Length > 2 ? int.Parse(args[2]) : 3);
                     case "apply":
@@ -147,9 +162,7 @@ namespace SuaPdf.Tests
                 if (k == "like")
                 {
                     TextLine o = m.Lines.Find(x => x.Text.Contains(v));
-                    c.Own = m.FontOf(o.First);
-                    c.Color = o.Color.Argb & 0xFFFFFF;
-                    c.Move = c.Move * Matrix.ScaleAt(o.Size / l.Size, l.Origin);
+                    c.TakeFormat(m, l, o);
                 }
                 if (k == "fit") c.FitWidth = true;
                 if (k == "delete") delete = true;

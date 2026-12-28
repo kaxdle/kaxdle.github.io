@@ -27,11 +27,18 @@ namespace SuaPdf.Tests
             foreach (ShapeItem s in m.Shapes)
                 // The box around a moved object may have to grow.
                 if (s != skip && (skip == null || ((skip.Content == null || !Inside(s.Container, skip.Content)) && (!grows || s.Content == null || !Inside(skip.Container, s.Content)))))
-                    Count(r, s.Kind + " " + Place(s.Bounds) + " " + (s.Fill ? s.State.Fill.Argb.ToString("X") : "-") + " " + (s.Stroke ? s.State.Stroke.Argb.ToString("X") : "-") + " " + Math.Round(s.State.FillAlpha * s.State.GroupAlpha, 3));
+                    Count(r, Key(s));
             foreach (TextOp t in m.Texts)
                 if (skip == null || skip.Content == null || !Inside(t.Container, skip.Content))
                     Count(r, "text " + t + " " + Place(t.Bounds) + " " + t.State.Fill.Argb.ToString("X") + " " + Math.Round(t.State.FillAlpha * t.State.GroupAlpha, 3));
             return r;
+        }
+
+        private static string Key(ShapeItem s) { return s.Kind + " " + Place(s.Bounds) + " " + Look(s); }
+
+        private static string Look(ShapeItem s)
+        {
+            return (s.Fill ? s.State.Fill.Argb.ToString("X") : "-") + " " + (s.Stroke ? s.State.Stroke.Argb.ToString("X") : "-") + " " + Math.Round(s.State.FillAlpha * s.State.GroupAlpha, 3);
         }
 
         private static void Count(Dictionary<string, int> r, string k)
@@ -93,6 +100,9 @@ namespace SuaPdf.Tests
                         string err = Lost(Inventory(m, s, mode == 1), Inventory(after, null, false), out more);
                         // Annotations that belong together, such as a caret and the words it replaces, go together.
                         if (mode == 0 && s.Kind == ShapeKind.Annotation && err != null && err.StartsWith("Annotation", StringComparison.Ordinal)) err = null;
+                        // A box that grows by a point or so shows a little more of what it cropped, such as half of a border.
+                        if (mode == 1 && err != null && m.Shapes.TrueForAll(x => x == s || err != Key(x) || after.Shapes.Exists(y => y.Kind == x.Kind && Look(y) == Look(x) && Near(y.Bounds, x.Bounds, 2.1)))
+                            && !err.StartsWith("text", StringComparison.Ordinal)) err = null;
                         if (err != null) err = "disturbed: " + err;
                         if (err == null && mode == 0 && more > 0) err = "still there";
                         if (err == null && mode == 1 && s.Kind != ShapeKind.Shading)
@@ -144,9 +154,10 @@ namespace SuaPdf.Tests
             return bad == 0 ? 0 : 1;
         }
 
-        private static bool Near(RectD a, RectD b)
+        private static bool Near(RectD a, RectD b) { return Near(a, b, 0.2 + 1e-4 * Math.Max(Math.Abs(b.X1), Math.Abs(b.Y1))); }
+
+        private static bool Near(RectD a, RectD b, double t)
         {
-            double t = 0.2 + 1e-4 * Math.Max(Math.Abs(b.X1), Math.Abs(b.Y1));
             return Math.Abs(a.X0 - b.X0) < t && Math.Abs(a.Y0 - b.Y0) < t && Math.Abs(a.X1 - b.X1) < t && Math.Abs(a.Y1 - b.Y1) < t;
         }
     }

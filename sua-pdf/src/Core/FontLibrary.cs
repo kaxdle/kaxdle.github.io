@@ -13,7 +13,8 @@ namespace SuaPdf.Core
         public string Family, FullName, PostScriptName;
         public bool Bold, Italic, Fixed, Serif;
         public int Weight;
-        private TrueTypeFont font, map;
+        private TrueTypeFont font, small;
+        private Dictionary<char, double> widths;
 
         /// <summary>The whole font. Null when the file has become unreadable.</summary>
         public TrueTypeFont Font
@@ -21,29 +22,49 @@ namespace SuaPdf.Core
             get { return font ?? (font = TrueTypeFont.Parse(File.ReadAllBytes(Path), Index)); }
         }
 
-        /// <summary>True when the font can show every character. Reads only the character map from disk.</summary>
+        /// <summary>Character map and widths only, which is much faster to read than everything.</summary>
+        private TrueTypeFont Small
+        {
+            get
+            {
+                try
+                {
+                    if (small == null) small = font ?? FontLibrary.ReadTables(Path, Index, "cmap", "head", "hhea", "hmtx", "maxp");
+                }
+                catch (IOException)
+                {
+                }
+                catch (UnauthorizedAccessException)
+                {
+                }
+                return small;
+            }
+        }
+
+        /// <summary>True when the font can show every character.</summary>
         public bool Has(string text)
         {
-            try
-            {
-                if (map == null) map = font ?? FontLibrary.ReadTables(Path, Index, "cmap");
-            }
-            catch (IOException)
-            {
-            }
-            catch (UnauthorizedAccessException)
-            {
-            }
-            if (map == null) return false;
+            if (Small == null) return false;
             bool legacy = LegacyVietnamese.For(PostScriptName ?? Family) != null;
             for (int i = 0; i < text.Length; i++)
             {
                 if (char.IsWhiteSpace(text[i])) continue;
                 if (legacy && text[i] > 126) return false;
                 int cp = char.IsSurrogatePair(text, i) ? char.ConvertToUtf32(text, i++) : text[i];
-                if (map.GidFromUnicode(cp) == 0) return false;
+                if (small.GidFromUnicode(cp) == 0) return false;
             }
             return true;
+        }
+
+        /// <summary>Width of a character in em; NaN when the font does not have it.</summary>
+        public double WidthOf(char c)
+        {
+            double w;
+            if (widths == null) widths = new Dictionary<char, double>();
+            if (widths.TryGetValue(c, out w)) return w;
+            int g = Small == null ? 0 : small.GidFromUnicode(c);
+            widths[c] = w = g == 0 ? double.NaN : small.Advance(g) / 1000;
+            return w;
         }
 
         public override string ToString() { return FullName ?? Family; }
@@ -64,6 +85,22 @@ namespace SuaPdf.Core
             new[] { "calibri", "carlito" },
             new[] { "cambria", "caladea" }
         };
+
+        /// <summary>
+        /// Text fonts to choose a stand-in from. Decorative fonts are left out on purpose: one of them
+        /// could have similar widths and still look like something else entirely.
+        /// </summary>
+        private static readonly string[] TextFonts =
+        {
+            "Arial", "Times New Roman", "Calibri", "Cambria", "Segoe UI", "Tahoma", "Verdana", "Georgia", "Courier New", "Consolas",
+            "Arial Narrow", "Candara", "Constantia", "Corbel", "Palatino Linotype", "Microsoft Sans Serif", "Trebuchet MS", "Franklin Gothic Medium",
+            "Lucida Sans Unicode", "Lucida Console", "Century Gothic", "Garamond", "Book Antiqua", "Bookman Old Style", "Gill Sans MT",
+            "Liberation Sans", "Liberation Serif", "Liberation Mono", "Carlito", "Caladea", "Noto Sans", "Noto Serif", "Open Sans", "Roboto", "Inter",
+            "DejaVu Sans", "DejaVu Serif", "DejaVu Sans Mono"
+        };
+
+        /// <summary>Frequent characters whose widths together tell typefaces apart.</summary>
+        private const string Probe = "aeionrtsuhlcmdgpvyAEHNTCSVLKBMGPDR0125.,-";
 
         private static readonly string[] SansFallback = { "Arial", "Liberation Sans", "Segoe UI", "Tahoma", "DejaVu Sans" };
         private static readonly string[] SerifFallback = { "Times New Roman", "Liberation Serif", "Cambria", "DejaVu Serif" };
@@ -249,8 +286,22 @@ namespace SuaPdf.Core
             return best;
         }
 
-        /// <summary>The installed font that is, or is drawn to match, the font used in the document; null when there is none.</summary>
+        /// <summary>
+        /// The installed font that is, or is drawn to match, the font used in the document; null when
+        /// there is none. Programs rename fonts ("CIDFont+F1"), so the letter widths count as well.
+        /// </summary>
         public FontFace FindSame(PdfFont font)
+        {
+            int n;
+            FontFace f = FindNamed(font);
+            if (f != null) return Difference(font, f, out n) < 0.02 || n < 4 ? f : null;
+            if (font.Fixed) return null;
+            foreach (FontFace c in Candidates(font))
+                if (c.Bold == font.Bold && c.Italic == font.Italic && Difference(font, c, out n) < 0.003 && n >= 10) return c;
+            return null;
+        }
+
+        private FontFace FindNamed(PdfFont font)
         {
             FontFace f;
             if (byName.TryGetValue(Key(font.Name), out f)) return f;
@@ -269,12 +320,59 @@ namespace SuaPdf.Core
             return null;
         }
 
+        private IEnumerable<FontFace> Candidates(PdfFont font)
+        {
+            // Another weight of the same family beats everything else.
+            string b = BaseKey(font.Name);
+            foreach (string family in families.Keys)
+                if (b.Length > 3 && Key(family) == b) yield return Find(family, font.Bold, font.Italic);
+            foreach (string family in TextFonts)
+            {
+                FontFace f = Find(family, font.Bold, font.Italic);
+                if (f != null) yield return f;
+            }
+        }
+
+        /// <summary>Average difference in letter width, in em. <paramref name="compared"/> tells how many letters both fonts have.</summary>
+        private static double Difference(PdfFont font, FontFace f, out int compared)
+        {
+            double sum = 0;
+            compared = 0;
+            foreach (char c in Probe)
+            {
+                double a = font.WidthOf(c), b = double.IsNaN(a) ? a : f.WidthOf(c);
+                if (double.IsNaN(b)) continue;
+                sum += Math.Abs(a - b);
+                compared++;
+            }
+            return compared == 0 ? 0 : sum / compared;
+        }
+
         /// <summary>Best installed font with a similar look that has every character; null when nothing fits.</summary>
         public FontFace FindSimilar(PdfFont font, string text)
         {
             FontFace same = FindSame(font);
             if (same != null && same.Has(text)) return same;
-            return FindGeneric(font.Fixed, font.Serif, font.Bold, font.Italic, text);
+            string b = BaseKey(font.Name);
+            FontFace best = null;
+            double least = double.MaxValue;
+            foreach (FontFace f in Candidates(font))
+            {
+                if (!f.Has(text)) continue;
+                int n;
+                double d = Difference(font, f, out n);
+                // With few letters to compare, what the file says about the font weighs more.
+                if (n < 6) d *= 0.3;
+                if (f.Serif != font.Serif) d += 0.04;
+                if (f.Fixed != font.Fixed) d += 0.15;
+                if (f.Bold != font.Bold) d += 0.05;
+                if (f.Italic != font.Italic) d += 0.05;
+                if (Key(f.Family) == b) d -= 0.05;
+                if (d >= least) continue;
+                least = d;
+                best = f;
+            }
+            return best ?? FindGeneric(font.Fixed, font.Serif, font.Bold, font.Italic, text);
         }
 
         public FontFace FindGeneric(bool fixedPitch, bool serif, bool bold, bool italic, string text)

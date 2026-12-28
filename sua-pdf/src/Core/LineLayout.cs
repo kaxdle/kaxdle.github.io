@@ -9,13 +9,16 @@ namespace SuaPdf.Core
     {
         public string Text;
 
-        /// <summary>Move, rotation or scaling in page space.</summary>
+        /// <summary>Move or rotation in page space.</summary>
         public Matrix Move = Matrix.Identity;
+
+        /// <summary>Change of the font size, seen from the edge that stays in place.</summary>
+        public double Scale = 1;
 
         /// <summary>An installed font for the whole line ...</summary>
         public FontFace Font;
 
-        /// <summary>... or one that is already in the document, usually taken from another line.</summary>
+        /// <summary>... or one that is already in the document, usually taken from another line. Spacing becomes natural.</summary>
         public DocFont Own;
 
         /// <summary>0xRRGGBB, or -1 to keep the colour.</summary>
@@ -36,9 +39,29 @@ namespace SuaPdf.Core
         /// <summary>Paint the line after everything else on the page.</summary>
         public bool ToFront;
 
+        /// <summary>
+        /// Gives a line the look of another one, and its place too when it is only slightly out of line:
+        /// the way to repair text that another program has set in a different font.
+        /// </summary>
+        public void TakeFormat(PageModel m, TextLine line, TextLine like)
+        {
+            Edge edge = Alignment.Guess(m, like);
+            Text = Text ?? line.Text;
+            Own = m.FontOf(like.First);
+            Font = null;
+            Scale = like.Size / line.Size;
+            Color = like.Color.Argb & 0xFFFFFF;
+            Alpha = like.First.State.FillAlpha * like.First.State.GroupAlpha;
+            Keep = edge == Edge.Both ? Edge.Start : edge;
+            Move = Matrix.Identity;
+            if (like.U.Dot(line.U) < 0.9998) return;
+            PointD by = Snapping.Adjust(m, line, new PointD(0, 0), 1.2 * like.Size, 0.35 * like.Size, Keep, null);
+            Move = Matrix.Translate(by.X, by.Y);
+        }
+
         public bool IsEmpty
         {
-            get { return Text == null && Move.IsIdentity && Font == null && Own == null && Color < 0 && Alpha < 0 && !ToFront && !Respace; }
+            get { return Text == null && Move.IsIdentity && Scale == 1 && Font == null && Own == null && Color < 0 && Alpha < 0 && !ToFront && !Respace; }
         }
     }
 
@@ -92,6 +115,7 @@ namespace SuaPdf.Core
         private readonly EmbeddedFonts embedded;
         private readonly List<string> notes;
         private readonly bool respaced;
+        private readonly DocFont wanted;
         private readonly Edge keep;
         public readonly List<Placed> Glyphs = new List<Placed>();
 
@@ -107,7 +131,8 @@ namespace SuaPdf.Core
             this.library = library;
             this.embedded = embedded;
             this.notes = notes;
-            respaced = change.Respace || change.Own != null;
+            if (change.Own != null && change.Own.Font.Vertical == line.Vertical) wanted = change.Own;
+            respaced = change.Respace || wanted != null;
             List<Unit> units = BuildUnits();
             ChooseFonts(units);
             Place(units);
@@ -164,7 +189,7 @@ namespace SuaPdf.Core
         private Unit Old(int i)
         {
             Cluster c = line.Clusters[i];
-            return new Unit { Old = i, Text = c.Text, Style = c.IsGap ? StyleFor(i, i) : line.Glyphs[c.First].Op };
+            return new Unit { Old = line.IsBroken(i) ? -1 : i, Text = c.Text, Style = c.IsGap ? StyleFor(i, i) : line.Glyphs[c.First].Op };
         }
 
         /// <summary>Typed text looks like what it replaces, else like the text before it.</summary>
@@ -213,32 +238,39 @@ namespace SuaPdf.Core
             if (respaced)
                 for (int i = units.Count - 1; i >= 0; i--) Loosen(units, i);
 
-            for (int from = 0; from < units.Count;)
+            // Words that need a font from outside the document, last one first.
+            List<int[]> lacking = new List<int[]>(), typed = new List<int[]>();
+            int letters = 0, without = 0;
+            for (int to = units.Count; to > 0;)
             {
-                if (units[from].Text == " ")
+                if (units[to - 1].Text == " ")
                 {
-                    from++;
+                    to--;
                     continue;
                 }
-                int to = from;
-                StringBuilder word = new StringBuilder(), missing = new StringBuilder();
-                while (to < units.Count && units[to].Text != " ")
+                int from = to, fresh = 0, missing = 0;
+                for (; from > 0 && units[from - 1].Text != " "; from--)
                 {
-                    Unit u = units[to];
-                    if (!IsPlaceholder(u.Text)) word.Append(u.Text);
-                    if (u.Old < 0 && !FindInDocument(ref u)) missing.Append(u.Text);
-                    units[to++] = u;
+                    Unit u = units[from - 1];
+                    if (u.Old >= 0) continue;
+                    fresh++;
+                    if (!FindInDocument(ref u)) missing++;
+                    units[from - 1] = u;
                 }
-                int before = units.Count;
-                if (missing.Length > 0) Replace(units, from, to, word.ToString(), missing.ToString());
-                from = to + units.Count - before;
+                if (fresh > 0) typed.Add(new[] { from, to });
+                if (missing > 0) lacking.Add(new[] { from, to });
+                letters += fresh;
+                if (missing > 0) without += fresh;
+                to = from;
             }
+            // When most of the typed text needs another font, all of it gets that font instead of a patchwork.
+            foreach (int[] w in without * 2 > letters ? typed : lacking) Replace(units, w[0], w[1]);
         }
 
         private bool IsOldGap(Unit u) { return u.Old >= 0 && line.Clusters[u.Old].IsGap; }
 
         /// <summary>The font whose look the text is supposed to have.</summary>
-        private PdfFont Wanted(Unit u) { return change.Own != null ? change.Own.Font : u.Style.State.Font; }
+        private PdfFont Wanted(Unit u) { return wanted != null ? wanted.Font : u.Style.State.Font; }
 
         /// <summary>Frees a character of the original line from its old place and, if asked, its old font.</summary>
         private void Loosen(List<Unit> units, int i)
@@ -250,14 +282,14 @@ namespace SuaPdf.Core
                 u.Old = -1;
                 units[i] = u;
             }
-            else if (change.Own != null) Retype(units, i, null);
+            else if (wanted != null) Retype(units, i, null);
         }
 
         /// <summary>Looks for a typed character in the fonts the document brought along.</summary>
         private bool FindInDocument(ref Unit u)
         {
             PdfFont font = Wanted(u);
-            if (change.Own != null ? Offers(change.Own, ref u) : font.Encode(u.Text) != null) return true;
+            if (wanted != null ? Offers(wanted, ref u) : font.Encode(u.Text) != null) return true;
             foreach (DocFont f in model.Sisters(font))
                 if (Offers(f, ref u)) return true;
             // Letters of one word should share a typeface; symbols and ideographs come from another one anyway.
@@ -282,25 +314,36 @@ namespace SuaPdf.Core
             foreach (string ch in Characters(u.Text)) units.Insert(i++, new Unit { Old = -1, Text = ch, Face = face, Style = u.Style });
         }
 
-        private void Replace(List<Unit> units, int from, int to, string word, string missing)
+        /// <summary>Gives a word, or just its missing characters, an installed font.</summary>
+        private void Replace(List<Unit> units, int from, int to)
         {
             PdfFont font = null;
+            StringBuilder word = new StringBuilder(), missing = new StringBuilder();
             for (int i = from; i < to; i++)
-                if (units[i].Old < 0) font = Wanted(units[i]);
-            FontFace same = library.FindSame(font);
+            {
+                Unit u = units[i];
+                if (!IsPlaceholder(u.Text)) word.Append(u.Text);
+                if (u.Old >= 0) continue;
+                font = Wanted(u);
+                if (Lacks(u)) missing.Append(u.Text);
+            }
+            string all = word.ToString(), needed = missing.ToString();
+            FontFace same = line.Vertical ? null : library.FindSame(font);
             // The very same typeface is installed: fill in just the missing glyphs, nobody can tell.
-            bool exact = same != null && same.Has(missing) && !line.Vertical;
-            FontFace face = exact ? same : line.Vertical ? null : library.FindSimilar(font, word) ?? library.FindSimilar(font, missing);
-            if (face == null) Note("Máy không có font nào chứa “" + missing + "”, ký tự này bị bỏ qua");
-            else if (!exact) Note("Font gốc " + font.Name + " thiếu “" + missing + "”, từ này dùng " + face);
+            bool exact = same != null && same.Has(needed);
+            FontFace face = exact ? same : line.Vertical ? null : library.FindSimilar(font, all) ?? library.FindSimilar(font, needed);
+            if (face == null) Note("Máy không có font nào chứa “" + needed + "”, ký tự này bị bỏ qua");
+            else if (!exact && needed.Length > 0) Note((font.Name.Length > 0 ? "Font gốc " + font.Name : "Font gốc") + " thiếu “" + needed + "”, chỗ này dùng " + face);
             for (int i = to - 1; face != null && i >= from; i--)
             {
                 Unit u = units[i];
-                bool lacking = u.Old < 0 && u.Own == null && (change.Own != null || u.Style.State.Font.Encode(u.Text) == null);
                 // A word mixing two typefaces looks broken, so without the exact font the whole word changes.
-                if (exact ? lacking : !IsPlaceholder(u.Text) && face.Has(u.Text)) Retype(units, i, face);
+                if (exact ? u.Old < 0 && Lacks(u) : !IsPlaceholder(u.Text) && face.Has(u.Text)) Retype(units, i, face);
             }
         }
+
+        /// <summary>True for a typed character that no font of the document can show.</summary>
+        private bool Lacks(Unit u) { return u.Own == null && (wanted != null || u.Style.State.Font.Encode(u.Text) == null); }
 
         private void Note(string s)
         {
@@ -325,7 +368,11 @@ namespace SuaPdf.Core
             for (int i = 0; i + 1 < line.Clusters.Count; i++)
             {
                 if (!IsVisible(i)) continue;
-                if (IsVisible(i + 1)) letters.Add(line.Clusters[i + 1].S0 - NextOf(i));
+                if (IsVisible(i + 1))
+                {
+                    // Dots that lead to a page number are spread out on their own.
+                    if (!IsLeader(i) || !IsLeader(i + 1)) letters.Add(line.Clusters[i + 1].S0 - NextOf(i));
+                }
                 else if (i + 2 < line.Clusters.Count && IsVisible(i + 2)) words.Add(line.Clusters[i + 2].S0 - NextOf(i));
             }
             letter = letters.Count < 4 ? 0 : Median(letters);
@@ -334,6 +381,8 @@ namespace SuaPdf.Core
         }
 
         private bool IsVisible(int cluster) { return line.Clusters[cluster].Text != " "; }
+
+        private bool IsLeader(int cluster) { return ".·…_-".IndexOf(line.Clusters[cluster].Text, StringComparison.Ordinal) >= 0; }
 
         private static double Median(List<double> v)
         {
@@ -353,7 +402,13 @@ namespace SuaPdf.Core
         {
             if (line.Clusters.Count == 0) return;
             double letter = 0, space = double.NaN;
-            if (!respaced && change.Font == null) Measure(out letter, out space);
+            if (!respaced) Measure(out letter, out space);
+            if (change.Font != null)
+            {
+                // Small differences belong to the old font, not to the design.
+                if (letter < 0.03 * line.Em) letter = 0;
+                space = double.NaN;
+            }
 
             double pen = line.Clusters[0].S0, shift = 0;
             int lastOld = -1, word = 0;
@@ -385,7 +440,7 @@ namespace SuaPdf.Core
                     continue;
                 }
 
-                if (!blank && afterInk) pen += letter;
+                if (double.IsNaN(space) ? afterInk || (behindSpace && typed) : afterInk && !blank) pen += letter;
                 else if (!blank && behindSpace && !typed && !respaced && lastOld >= 0 && lastOld + 1 < line.Clusters.Count)
                 {
                     // Behind an old space, start where the old word did.
@@ -406,7 +461,7 @@ namespace SuaPdf.Core
         {
             GState s = u.Style.State;
             bool blank = u.Text == " ";
-            double gap = s.Tc + (blank ? s.Tw : 0), size = s.FontSize * s.Font.EmScale;
+            double gap = s.Tc + (blank ? s.Tw : 0);
             if (u.Face != null)
             {
                 EmbeddedFont f = embedded.Get(u.Face);
@@ -414,14 +469,14 @@ namespace SuaPdf.Core
                 if (gid != 0)
                 {
                     embedded.Use(f, gid, u.Text);
-                    return Put(new Placed { Op = u.Style, Font = f, Gid = gid, Word = word, Blank = blank }, pen, f.Width(gid) * size * s.Th, gap);
+                    return Put(new Placed { Op = u.Style, Font = f, Gid = gid, Word = word, Blank = blank }, pen, f.Width(gid) * s.FontSize * s.Font.EmScale * s.Th, gap);
                 }
             }
             FontChar[] codes = (u.Own == null ? s.Font : u.Own.Font).Encode(u.Text);
             // Without a space glyph, leave a gap of the usual width.
             if (codes == null) return blank ? pen + 0.25 * line.Em : pen;
             foreach (FontChar c in codes)
-                pen = Put(new Placed { Op = u.Style, Char = c, Own = u.Own, Word = word, Blank = blank }, pen, s.Font.Vertical ? -c.AdvanceY * s.FontSize : c.Width * (u.Own == null ? s.FontSize : size) * s.Th, gap);
+                pen = Put(new Placed { Op = u.Style, Char = c, Own = u.Own, Word = word, Blank = blank }, pen, s.Font.Vertical ? -c.AdvanceY * s.FontSize : c.Width * (u.Own == null ? s.FontSize : PageEditor.OwnSize(u.Style, u.Own)) * s.Th, gap);
             return pen;
         }
 
@@ -447,34 +502,39 @@ namespace SuaPdf.Core
                 s1 = Math.Max(s1, p.S + p.Width);
             }
             if (s1 < s0 || !line.Ink(out a, out b) || b <= a) return;
-            double extra = b - a - (s1 - s0);
-            if (Math.Abs(extra) < 1e-4 * line.Em) return;
+            double room = (b - a) / change.Scale, extra = room - (s1 - s0);
+            if (Math.Abs(extra) < 1e-4 * line.Em && Math.Abs(s0 - a) < 1e-4 * line.Em) return;
 
             if (keep == Edge.Both && gaps > 0)
             {
-                double gap = Gaps() / gaps, share = extra / gaps, least = Math.Min(gap, 0.14 * line.Em), most = Math.Max(0.75 * line.Em, 1.5 * gap);
+                double gap = Gaps() / gaps, share = extra / gaps, least = Math.Min(gap, 0.14 * line.Em), most = Math.Max(line.Em, 1.5 * gap);
                 if (gap + share < least)
                 {
                     share = least - gap;
                     // A little squeeze goes unnoticed; more than that only when asked for.
-                    double fit = (b - a) / (s1 - s0 + share * gaps);
+                    double fit = room / (s1 - s0 + share * gaps);
                     if (fit < 0.93 && !change.FitWidth) share = 0;
                     else Squeeze = fit;
                 }
                 else if (gap + share > most) share = 0;
                 if (share != 0) Transform(p => p.S + share * p.Word);
-                if (Squeeze != 1) Transform(p => s0 + (p.S - s0) * Squeeze);
+                Transform(p => a + (p.S - s0) * Squeeze);
                 return;
             }
             if (extra < 0 && change.FitWidth)
             {
-                Squeeze = (b - a) / (s1 - s0);
-                Transform(p => a + (p.S - s0) * Squeeze);
+                Squeeze = room / (s1 - s0);
+                double from = keep == Edge.End ? b - room : keep == Edge.Center ? (a + b - room) / 2 : a;
+                Transform(p => from + (p.S - s0) * Squeeze);
                 return;
             }
-            double by = keep == Edge.End ? b - s1 : keep == Edge.Center ? (a + b - s0 - s1) / 2 : 0;
+            // The user may indent a line with spaces; then its start is meant to move.
+            bool sameIndent = change.Text == null || Indent(LineLayout.Clean(change.Text)) == Indent(line.Text);
+            double by = keep == Edge.End ? b - s1 : keep == Edge.Center ? (a + b - s0 - s1) / 2 : sameIndent ? a - s0 : 0;
             if (by != 0) Transform(p => p.S + by);
         }
+
+        private static int Indent(string s) { return s.Length - s.TrimStart(' ').Length; }
 
         private void Transform(Func<Placed, double> position)
         {

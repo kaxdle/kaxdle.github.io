@@ -49,7 +49,14 @@ namespace SuaPdf.Core
         public int Count { get { return charStrings.Count; } }
 
         /// <summary>A lone "endchar" (or nothing) means the subsetter blanked the glyph.</summary>
-        public bool HasOutline(int gid) { return gid >= 0 && gid < charStrings.Count && charStrings[gid][1] > 2; }
+        /// <summary>A lone "endchar", perhaps after a width, draws nothing; a short call to a subroutine does.</summary>
+        public bool HasOutline(int gid)
+        {
+            if (gid < 0 || gid >= charStrings.Count) return false;
+            int off = charStrings[gid][0], len = charStrings[gid][1];
+            if (len == 0) return false;
+            return len > 6 || Array.IndexOf(d, (byte)10, off, len) >= 0 || Array.IndexOf(d, (byte)29, off, len) >= 0;
+        }
 
         private int U16(int p) { return (d[p] << 8) | d[p + 1]; }
 

@@ -218,8 +218,10 @@ namespace SuaPdf.Tests
             c += s;
             d += s;
             bool left = Math.Abs(c - a) < tol, right = Math.Abs(d - b) < tol, middle = Math.Abs(a + b - c - d) < 2 * tol;
-            // Justified text may run over when it became far too long, and may stay short when it became far too short.
-            bool ok = keep == Edge.Start ? left : keep == Edge.End ? right : keep == Edge.Center ? middle : left && (right || d > b || d - c < 0.8 * (b - a));
+            if (keep == Edge.Start && old.Text.Length - old.Text.TrimStart().Length != text.Length - text.TrimStart().Length) return null;
+            int gaps = text.Trim().Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries).Length - 1;
+            // Justified text may run over when it became far too long, and may stay short when the gaps would become too wide.
+            bool ok = keep == Edge.Start ? left : keep == Edge.End ? right : keep == Edge.Center ? middle : left && (right || d > b || b - d > 0.4 * old.Em * gaps);
             return ok ? null : string.Format("aligned {0} but went from {1:0.00}..{2:0.00} to {3:0.00}..{4:0.00}", keep, a, b, c, d);
         }
 

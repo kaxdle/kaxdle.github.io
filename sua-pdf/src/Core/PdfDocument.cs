@@ -131,6 +131,8 @@ namespace SuaPdf.Core
         private int header;
         private int cryptDictNum;
         private ChangeSet tx;
+        private Dictionary<int, int> positions;
+        private bool opened;
 
         private PdfDocument(byte[] data, string password)
         {
@@ -181,8 +183,11 @@ namespace SuaPdf.Core
             if (!ok)
             {
                 Rebuild();
+                opened = true;
                 if (!BuildPages()) throw new PdfException("Không tìm thấy trang nào. File không phải PDF hoặc đã hỏng nặng.");
             }
+
+            opened = true;
 
             PdfName cat = Get(Root, "Version") as PdfName;
             if (cat != null && string.CompareOrdinal(cat.Value, Version) > 0 && cat.Value.Length == 3) Version = cat.Value;
@@ -333,35 +338,18 @@ namespace SuaPdf.Core
             return v;
         }
 
-        /// <summary>Recovers a damaged file by looking for every "n g obj" in it.</summary>
-        private void Rebuild()
+        /// <summary>
+        /// Every "n g obj" in the file as { number, generation, position, end }, in file order.
+        /// The keyword "trailer" is reported with number -1.
+        /// </summary>
+        private IEnumerable<int[]> FindObjects()
         {
-            WasRepaired = true;
-            xref.Clear();
-            cache.Clear();
-            objStreams.Clear();
-            objStreamNums.Clear();
-            loading.Clear();
-            Crypto = null;
-            Trailer = null;
-            List<int> containers = new List<int>();
-            PdfDict best = null;
             byte[] b = Data;
             for (int i = 3; i + 3 <= b.Length; i++)
             {
                 if (b[i] == 't' && i + 7 <= b.Length && b[i + 1] == 'r' && IndexOf(b, "trailer", i, i + 7) == i)
                 {
-                    PdfLexer lx = new PdfLexer(b, i + 7, b.Length);
-                    lx.Next();
-                    PdfDict t = null;
-                    try
-                    {
-                        t = lx.ParseObject(true) as PdfDict;
-                    }
-                    catch (PdfException)
-                    {
-                    }
-                    if (t != null && t["Root"] is PdfRef) best = Merge(best, t);
+                    yield return new[] { -1, 0, i, i + 7 };
                     continue;
                 }
                 if (b[i] != 'o' || b[i + 1] != 'b' || b[i + 2] != 'j') continue;
@@ -381,18 +369,44 @@ namespace SuaPdf.Core
                 for (int k = ns; k < ne; k++) num = num * 10 + (b[k] - '0');
                 int gen = 0;
                 for (int k = gs; k < ge && k < gs + 5; k++) gen = gen * 10 + (b[k] - '0');
-                if (num <= 0 || num > 8388607 * 4L) continue;
-                xref[(int)num] = new XEntry { Type = 1, Pos = ns, Sub = gen };
-                int look = Math.Min(b.Length, i + 400);
-                int stop = IndexOf(b, "stream", i, look);
-                if (stop < 0) continue;
-                if (IndexOf(b, "/ObjStm", i, stop) >= 0) containers.Add((int)num);
-                else if (IndexOf(b, "/XRef", i, stop) >= 0)
+                if (num > 0 && num <= 8388607 * 4L) yield return new[] { (int)num, gen, ns, i + 3 };
+            }
+        }
+
+        /// <summary>Recovers a damaged file by looking for every object in it.</summary>
+        private void Rebuild()
+        {
+            WasRepaired = true;
+            xref.Clear();
+            cache.Clear();
+            objStreams.Clear();
+            objStreamNums.Clear();
+            loading.Clear();
+            Crypto = null;
+            Trailer = null;
+            List<int> containers = new List<int>();
+            PdfDict best = null;
+            foreach (int[] o in FindObjects())
+            {
+                bool trailer = o[0] < 0;
+                if (!trailer)
                 {
-                    PdfLexer lx = new PdfLexer(b, i + 3, b.Length);
+                    xref[o[0]] = new XEntry { Type = 1, Pos = o[2], Sub = o[1] };
+                    int stop = IndexOf(Data, "stream", o[3], Math.Min(Data.Length, o[3] + 397));
+                    if (stop < 0) continue;
+                    if (IndexOf(Data, "/ObjStm", o[3], stop) >= 0) containers.Add(o[0]);
+                    else trailer = IndexOf(Data, "/XRef", o[3], stop) >= 0;
+                }
+                if (!trailer) continue;
+                PdfLexer lx = new PdfLexer(Data, o[3], Data.Length);
+                try
+                {
                     lx.Next();
                     PdfDict t = lx.ParseObject(true) as PdfDict;
                     if (t != null && t["Root"] is PdfRef) best = Merge(best, t);
+                }
+                catch (PdfException)
+                {
                 }
             }
             foreach (int n in xref.Keys)
@@ -531,10 +545,17 @@ namespace SuaPdf.Core
                     o = ParseIndirect(e.Pos, out n, out g, true);
                     if (n != num)
                     {
-                        if (!WasRepaired) throw new PdfException("Bảng xref trỏ sai đối tượng " + num);
-                        o = null;
+                        if (!opened) throw new PdfException("Bảng xref trỏ sai đối tượng " + num);
+                        int pos = PositionOf(num);
+                        o = pos < 0 ? null : ParseIndirect(pos, out n, out g, true);
                     }
                 }
+            }
+            catch (PdfException)
+            {
+                // While opening, this leads to a repair. Later, one unreadable object must not stop the user from saving.
+                if (!opened) throw;
+                o = null;
             }
             finally
             {
@@ -542,6 +563,18 @@ namespace SuaPdf.Core
             }
             cache[num] = o;
             return o;
+        }
+
+        /// <summary>Where an object really is when the cross-reference table gets it wrong; -1 when nowhere.</summary>
+        private int PositionOf(int num)
+        {
+            if (positions == null)
+            {
+                positions = new Dictionary<int, int>();
+                foreach (int[] o in FindObjects()) positions[o[0]] = o[2];
+            }
+            int p;
+            return positions.TryGetValue(num, out p) ? p : -1;
         }
 
         private PdfObj[] LoadObjectStream(int num, out int[] nums)
