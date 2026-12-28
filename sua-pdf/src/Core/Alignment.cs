@@ -1,0 +1,154 @@
+using System;
+using System.Collections.Generic;
+
+namespace SuaPdf.Core
+{
+    /// <summary>What stays put when the length of a line changes.</summary>
+    public enum Edge
+    {
+        /// <summary>Find out from the surrounding text.</summary>
+        Auto,
+        Start,
+        Center,
+        End,
+
+        /// <summary>Both ends: the spaces between words take up the difference.</summary>
+        Both
+    }
+
+    /// <summary>
+    /// Works out how a line was aligned. PDF does not record it, yet an amount in a right-aligned
+    /// column or a centred heading has to stay aligned after an edit instead of jumping aside.
+    /// </summary>
+    public static class Alignment
+    {
+        private struct Near
+        {
+            public double Away, A, B;
+        }
+
+        public static Edge Guess(PageModel m, TextLine l)
+        {
+            double a, b;
+            if (!l.Ink(out a, out b)) return Edge.Start;
+            double tol = Math.Max(0.35, 0.05 * l.Size);
+            int words = l.Text.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries).Length;
+
+            List<Near> all = new List<Near>(), near = new List<Near>();
+            foreach (TextLine o in m.Lines)
+            {
+                double oa, ob;
+                if (o == l || o.Hidden || l.Twins.Contains(o) || o.Vertical != l.Vertical || o.U.Dot(l.U) < 0.9998 || !o.Ink(out oa, out ob)) continue;
+                PointD d = o.Origin - l.Origin;
+                double s = d.Dot(l.U);
+                Near n = new Near { Away = Math.Abs(d.Dot(l.N)), A = oa + s, B = ob + s };
+                if (n.Away < 0.5 * l.Size) continue;
+                all.Add(n);
+                if (n.Away < 14 * l.Size && o.Size < l.Size * 1.6 && l.Size < o.Size * 1.6 && n.B > a && n.A < b) near.Add(n);
+            }
+            near.Sort(delegate(Near x, Near y) { return x.Away.CompareTo(y.Away); });
+            if (near.Count > 8) near.RemoveRange(8, near.Count - 8);
+
+            int left = 0, right = 0, center = 0, both = 0;
+            double width = 0;
+            List<double> starts = new List<double>();
+            foreach (Near n in near)
+            {
+                bool la = Math.Abs(n.A - a) < tol, rb = Math.Abs(n.B - b) < tol;
+                if (la) left++;
+                if (rb)
+                {
+                    right++;
+                    starts.Add(n.A);
+                    width = Math.Max(width, n.B - n.A);
+                }
+                if (la && rb) both++;
+                if (!la && !rb && Math.Abs(n.A + n.B - a - b) < 2 * tol) center++;
+            }
+
+            if (words >= 3)
+            {
+                if (both > 0) return Edge.Both;
+                // The indented first line of a justified paragraph is nearly as long as the lines that end where it ends.
+                if (right >= 2 && b - a > 0.75 * width && Densest(starts, tol) >= 2) return Edge.Both;
+            }
+            if (right > left) return Edge.End;
+            if (left > right) return Edge.Start;
+            // Lines of the very same length say nothing; one of another length with the same middle does.
+            if ((center > 0 && left == both) || InCell(m, l, a, b, tol)) return Edge.Center;
+            // Amounts with the same number of digits line up on both sides.
+            if (left > 0) return IsNumber(l.Text) ? Edge.End : Edge.Start;
+
+            // Alone on the page: compare with the margins that most other lines keep to.
+            List<double> lefts = new List<double>(), rights = new List<double>();
+            foreach (Near n in all)
+            {
+                lefts.Add(n.A);
+                rights.Add(n.B);
+            }
+            double leftMargin, rightMargin;
+            int atLeft = Densest(lefts, tol, out leftMargin), atRight = Densest(rights, tol, out rightMargin);
+            if (atRight >= 3 && Math.Abs(b - rightMargin) < tol && Math.Abs(a - leftMargin) > tol) return Edge.End;
+            if (atLeft < 3 || b - a > 0.85 * (rightMargin - leftMargin)) return Edge.Start;
+            if (atRight >= 3 && Math.Abs(a + b - leftMargin - rightMargin) < 3 * tol) return Edge.Center;
+            return Edge.Start;
+        }
+
+        private static int Densest(List<double> v, double tol)
+        {
+            double at;
+            return Densest(v, tol, out at);
+        }
+
+        /// <summary>Size and position of the largest group of values that lie within the tolerance.</summary>
+        private static int Densest(List<double> v, double tol, out double at)
+        {
+            v.Sort();
+            int best = 0;
+            at = 0;
+            for (int i = 0, j = 0; j < v.Count; j++)
+            {
+                while (v[j] - v[i] > 2 * tol) i++;
+                if (j - i + 1 <= best) continue;
+                best = j - i + 1;
+                at = (v[i] + v[j]) / 2;
+            }
+            return best;
+        }
+
+        private static bool IsNumber(string s)
+        {
+            int digits = 0, other = 0;
+            foreach (char c in s)
+                if (char.IsDigit(c)) digits++;
+                else if (char.IsLetter(c)) other++;
+            return digits > 0 && digits >= other;
+        }
+
+        /// <summary>True when the line sits in the middle between two upright edges, as in a table cell or a button.</summary>
+        private static bool InCell(PageModel m, TextLine l, double a, double b, double tol)
+        {
+            double before = double.MinValue, after = double.MaxValue, height = 0.5 * l.Ascent;
+            foreach (ShapeItem s in m.Shapes)
+            {
+                if (s.Kind != ShapeKind.Path || s.Hidden || s.Outline != null) continue;
+                double s0 = double.MaxValue, s1 = double.MinValue, n0 = double.MaxValue, n1 = double.MinValue;
+                for (int i = 0; i < 4; i++)
+                {
+                    PointD d = s.Quad[i] - l.Origin;
+                    s0 = Math.Min(s0, d.Dot(l.U));
+                    s1 = Math.Max(s1, d.Dot(l.U));
+                    n0 = Math.Min(n0, d.Dot(l.N));
+                    n1 = Math.Max(n1, d.Dot(l.N));
+                }
+                if (n0 > 0 || n1 < height) continue;
+                foreach (double e in new[] { s0, s1 })
+                    if (e <= a + tol) before = Math.Max(before, e);
+                    else if (e >= b - tol) after = Math.Min(after, e);
+            }
+            if (before == double.MinValue || after == double.MaxValue) return false;
+            double left = a - before, right = after - b;
+            return Math.Abs(left - right) < 3 * tol && left + right > 0.6 * l.Size;
+        }
+    }
+}

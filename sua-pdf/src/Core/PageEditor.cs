@@ -1,0 +1,1196 @@
+using System;
+using System.Collections.Generic;
+using System.Text;
+
+namespace SuaPdf.Core
+{
+    /// <summary>Outcome of an edit: what changed, what the user should know, and where the edited text went.</summary>
+    public sealed class EditResult
+    {
+        private struct Range
+        {
+            public string Path;
+            public int From, To;
+        }
+
+        public ChangeSet Changes;
+        public readonly List<string> Notes = new List<string>();
+
+        /// <summary>Where the edited text starts now, in page space.</summary>
+        internal PointD At;
+        private readonly List<Range> ranges = new List<Range>();
+
+        internal void Mark(string path, int from, int to) { ranges.Add(new Range { Path = path, From = from, To = to }); }
+
+        /// <summary>Finds the edited line again after the page was parsed anew.</summary>
+        public TextLine FindLine(PageModel m)
+        {
+            TextLine best = null;
+            double nearest = double.MaxValue;
+            foreach (TextLine l in m.Lines)
+            {
+                // One operator can hold several columns, so being in range is not enough.
+                if (!l.Glyphs.Exists(InRange)) continue;
+                double s = Math.Max(l.Start, Math.Min(l.End, (At - l.Origin).Dot(l.U))), dist = (l.At(s, 0) - At).Length;
+                if (dist >= nearest) continue;
+                nearest = dist;
+                best = l;
+            }
+            return best;
+        }
+
+        private bool InRange(LineGlyph g)
+        {
+            foreach (Range r in ranges)
+                if (g.Op.Start >= r.From && g.Op.Start < r.To && g.Op.Container.Path == r.Path) return true;
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Changes page content by replacing only the bytes of the operators involved. Everything else in
+    /// the content stream stays untouched, so an edited text keeps its place in the paint order:
+    /// text under an overlay is still under it afterwards.
+    /// </summary>
+    public sealed class PageEditor
+    {
+        /// <summary>How far, in points, something may stick out of a clip before that counts as cut off.</summary>
+        private const double Slack = 0.75;
+
+        private struct Splice
+        {
+            public int Start, End;
+            public byte[] With;
+
+            /// <summary>Contains the text the user is working on.</summary>
+            public bool Mark;
+        }
+
+        /// <summary>How the edited glyphs of one line differ from the operator's own state.</summary>
+        private sealed class Look
+        {
+            public Matrix Move = Matrix.Identity;
+            public int Color = -1;
+            public double Alpha = -1, Squeeze = 1;
+            public bool ToFront;
+
+            /// <summary>Where the whole line was and will be. Its operators stay or leave a clip together.</summary>
+            public RectD Before = RectD.Empty, After = RectD.Empty;
+        }
+
+        private struct Show
+        {
+            /// <summary>Start in the operator's text space, along the writing direction.</summary>
+            public double X;
+            public FontChar Char;
+            public DocFont Own;
+            public EmbeddedFont Font;
+            public int Gid;
+
+            /// <summary>Null for glyphs that stay as they were.</summary>
+            public Look Look;
+        }
+
+        /// <summary>New contents of one text operator.</summary>
+        private sealed class Plan
+        {
+            public TextOp Op;
+            public bool[] Taken;
+            public readonly List<Show> Added = new List<Show>();
+            public bool Mark;
+        }
+
+        /// <summary>Pending changes to one content stream.</summary>
+        private sealed class Draft
+        {
+            public Container Container;
+            public readonly List<Splice> Splices = new List<Splice>();
+            public readonly ByteWriter Tail = new ByteWriter();
+            public bool MarkTail;
+            public PdfDict Resources;
+            public RectD? Box;
+
+            /// <summary>The box grew for one item only; everything else stays cropped as it was.</summary>
+            public bool KeepCrop;
+        }
+
+        private readonly PdfDocument doc;
+        private readonly PageModel model;
+        private readonly FontLibrary library;
+        private readonly EmbeddedFonts embedded;
+        private readonly Dictionary<Container, Draft> drafts = new Dictionary<Container, Draft>();
+        private readonly Dictionary<TextOp, Plan> plans = new Dictionary<TextOp, Plan>();
+        private readonly List<TextOp> planOrder = new List<TextOp>();
+        private readonly HashSet<EmbeddedFont> usedFonts = new HashSet<EmbeddedFont>();
+        private readonly Dictionary<TextLine, string> newTexts = new Dictionary<TextLine, string>();
+        private readonly SortedDictionary<int, PdfDict> annotations = new SortedDictionary<int, PdfDict>();
+        private readonly HashSet<int> removedAnnotations = new HashSet<int>();
+        private readonly Dictionary<int, PdfDict> others = new Dictionary<int, PdfDict>();
+        private readonly Dictionary<int, PdfObj> added = new Dictionary<int, PdfObj>();
+        private readonly EditResult result = new EditResult();
+        private PdfDict pageDict;
+
+        public PageEditor(PageModel model, FontLibrary library, EmbeddedFonts embedded)
+        {
+            this.model = model;
+            this.library = library;
+            this.embedded = embedded;
+            doc = model.Doc;
+        }
+
+        // ---------------------------------------------------------------- text
+
+        /// <summary>Applies a change to a line and to copies of it drawn in the same place (fake bold, shadow).</summary>
+        public void ChangeLine(TextLine line, LineChange change)
+        {
+            Edge keep = change.Keep == Edge.Auto ? Alignment.Guess(model, line) : change.Keep;
+            result.At = change.Move.Apply(line.At(keep == Edge.Center ? (line.Start + line.End) / 2 : keep == Edge.End ? line.End : line.Start, 0));
+            foreach (TextLine l in WithTwins(line))
+            {
+                LineLayout layout = new LineLayout(model, l, change, keep, library, embedded, result.Notes);
+                Look look = new Look { Move = change.Move, Color = change.Color, Alpha = change.Alpha, Squeeze = layout.Squeeze, ToFront = change.ToFront };
+                Take(l);
+                foreach (Placed p in layout.Glyphs)
+                {
+                    LineGlyph r = Reference(l, p.Op);
+                    if (p.Font != null) usedFonts.Add(p.Font);
+                    Plan plan = PlanFor(p.Op);
+                    plan.Mark = l == line;
+                    plan.Added.Add(new Show { X = p.Op.Glyphs[r.Index].X + (p.S - r.S0) / LineLayout.UnitScale(p.Op), Char = p.Char, Own = p.Own, Font = p.Font, Gid = p.Gid, Look = look });
+                }
+                if (change.Text != null) newTexts[l] = LineLayout.Clean(change.Text);
+            }
+        }
+
+        public void DeleteLine(TextLine line)
+        {
+            foreach (TextLine l in WithTwins(line))
+            {
+                Take(l);
+                newTexts[l] = "";
+            }
+        }
+
+        /// <summary>Removes every glyph whose centre satisfies the test; returns how many there were.</summary>
+        public int EraseText(Predicate<PointD> inside)
+        {
+            int n = 0;
+            foreach (TextOp t in model.Texts)
+                for (int i = 0; i < t.Glyphs.Length; i++)
+                {
+                    if (!inside(t.GlyphBox(i).Center)) continue;
+                    PlanFor(t).Taken[i] = true;
+                    n++;
+                }
+            return n;
+        }
+
+        /// <summary>Adds lines of text on top of the page. <paramref name="at"/> is the start of the first baseline.</summary>
+        public void AddText(PointD at, double angle, string text, FontFace face, double size, int color, double alpha, double lineHeight)
+        {
+            result.At = at;
+            Draft d = DraftFor(model.Root);
+            ByteWriter w = d.Tail;
+            double r = angle * Math.PI / 180, cos = Math.Cos(r), sin = Math.Sin(r), drop = 0;
+            w.Raw("q ");
+            if (alpha >= 0 && alpha < 1) w.Name(AddResource(d, "ExtGState", Opacity(alpha, alpha), "SPg")).Raw(" gs ");
+            Rgb(w, color, true, false);
+            w.Raw("BT ");
+            foreach (string raw in text.Replace("\r", "").Split('\n'))
+            {
+                string s = LineLayout.Clean(raw);
+                FontFace f = face;
+                if (!f.Has(s))
+                {
+                    f = library.FindGeneric(face.Fixed, face.Serif, face.Bold, face.Italic, s) ?? face;
+                    result.Notes.Add(f == face ? face + " thiếu một số ký tự, các ký tự đó bị bỏ qua" : face + " thiếu ký tự, dòng “" + s + "” dùng " + f);
+                }
+                EmbeddedFont font = embedded.Get(f);
+                usedFonts.Add(font);
+                List<byte> codes = new List<byte>();
+                foreach (string ch in LineLayout.Characters(s))
+                {
+                    int g = font.Glyph(ch);
+                    if (g == 0) continue;
+                    embedded.Use(font, g, ch);
+                    codes.Add((byte)(g >> 8));
+                    codes.Add((byte)g);
+                }
+                if (codes.Count > 0)
+                {
+                    PointD o = at + new PointD(sin, -cos) * drop;
+                    w.Name(FontName(d, font)).Byte(' ').Num(size).Raw(" Tf ").Mat(new Matrix(cos, sin, -sin, cos, o.X, o.Y)).Raw(" Tm ").Str(codes.ToArray(), true).Raw(" Tj ");
+                }
+                drop += size * lineHeight;
+            }
+            w.Raw("ET Q\n");
+            d.MarkTail = true;
+        }
+
+        private static IEnumerable<TextLine> WithTwins(TextLine line)
+        {
+            yield return line;
+            foreach (TextLine t in line.Twins) yield return t;
+        }
+
+        private Plan PlanFor(TextOp t)
+        {
+            Plan p;
+            if (plans.TryGetValue(t, out p)) return p;
+            plans[t] = p = new Plan { Op = t, Taken = new bool[t.Glyphs.Length] };
+            planOrder.Add(t);
+            return p;
+        }
+
+        private void Take(TextLine l)
+        {
+            foreach (LineGlyph g in l.Glyphs) PlanFor(g.Op).Taken[g.Index] = true;
+        }
+
+        private static LineGlyph Reference(TextLine l, TextOp t)
+        {
+            foreach (LineGlyph g in l.Glyphs)
+                if (g.Op == t) return g;
+            throw new InvalidOperationException("Toán tử không thuộc dòng này");
+        }
+
+        /// <summary>Rewrites every text operator without changing anything; used to test the rewriting itself.</summary>
+        internal void RewriteAll(bool placeEach, int color, bool toFront, Predicate<TextOp> which)
+        {
+            Look look = new Look { Move = placeEach ? Matrix.Translate(1e-6, 0) : Matrix.Identity, Color = color, ToFront = toFront };
+            foreach (TextOp t in model.Texts)
+            {
+                Plan p = PlanFor(t);
+                if (!which(t)) continue;
+                for (int i = 0; i < t.Glyphs.Length; i++)
+                {
+                    p.Taken[i] = true;
+                    p.Added.Add(new Show { X = t.Glyphs[i].X, Char = t.Glyphs[i].Char, Look = look });
+                }
+            }
+        }
+
+        // ---------------------------------------------------------------- shapes
+
+        public void DeleteShape(ShapeItem s)
+        {
+            if (s.Kind == ShapeKind.Annotation) removedAnnotations.Add(s.Content.AnnotIndex);
+            else Cut(DraftFor(s.Container), s.Start, s.End, Remainder(s), false);
+        }
+
+        /// <summary>What has to stay when a shape is taken away: its path may also be the clip for what follows.</summary>
+        private static byte[] Remainder(ShapeItem s)
+        {
+            if (!s.HasClip && !s.Mixed) return new byte[0];
+            byte[] data = s.Container.Data;
+            return new ByteWriter().Bytes(data, s.Start, PdfLexer.KeywordStart(data, s.End) - s.Start).Raw(" n").ToArray();
+        }
+
+        /// <summary>The operators that build and paint a path, without anything that was mixed in.</summary>
+        private static byte[] PathOnly(ShapeItem s)
+        {
+            byte[] data = s.Container.Data;
+            int paint = PdfLexer.KeywordStart(data, s.End), from = s.Start;
+            ByteWriter w = new ByteWriter();
+            PdfLexer lx = new PdfLexer(data, s.Start, paint);
+            while (lx.Next() != Tok.Eof)
+            {
+                if (lx.Type != Tok.Keyword) continue;
+                foreach (string op in new[] { "m", "l", "c", "v", "y", "h", "re" })
+                    if (lx.IsKeyword(op)) w.Bytes(data, from, lx.Pos - from).Byte(' ');
+                from = lx.Pos;
+            }
+            return w.Bytes(data, paint, s.End - paint).ToArray();
+        }
+
+        /// <summary>Moves, recolours (0xRRGGBB, -1 keeps) or fades (0..1, -1 keeps) an overlay object.</summary>
+        public void ChangeShape(ShapeItem s, Matrix move, int color, double alpha)
+        {
+            if (s.Kind == ShapeKind.Annotation)
+            {
+                MoveAnnotation(s.Content.AnnotIndex, move);
+                return;
+            }
+            Draft d = DraftFor(s.Container);
+            byte[] data = s.Container.Data;
+            GState state = s.State;
+            ByteWriter body = new ByteWriter();
+            if (alpha >= 0) body.Name(AddResource(d, "ExtGState", Opacity(alpha, alpha), "SPg")).Raw(" gs ");
+            if (color >= 0) Rgb(body, color, s.Fill, s.Stroke);
+            if (s.Kind == ShapeKind.Form && alpha >= 0 && !s.Content.Stream.Dict.Has("Group"))
+            {
+                // Only a transparency group fades as a whole; loose contents may set their own opacity.
+                PdfStream f = s.Content.Stream;
+                PdfDict group = new PdfDict().With("S", new PdfName("Transparency"));
+                int copy = doc.NewNum();
+                added[copy] = new PdfStream(f.Dict.Clone().With("Group", group), f.Buf, f.Off, f.Len, f.CryptNum, f.CryptGen);
+                body.Name(AddResource(d, "XObject", new PdfRef(copy, 0), "SPx")).Raw(" Do");
+            }
+            else if (s.Mixed)
+            {
+                Matrix back;
+                if (state.Ctm.TryInvert(out back)) Transform(body, s.PathCtm * back);
+                body.Bytes(PathOnly(s));
+            }
+            else body.Bytes(data, s.Start, s.End - s.Start);
+
+            ByteWriter w = new ByteWriter();
+            Matrix inv;
+            if (!move.IsIdentity)
+            {
+                RectD all = s.Kind == ShapeKind.Shading ? RectD.Infinite : s.Quad.Bounds, seen = all.Intersect(state.OwnClip);
+                Quad target = Quad.FromRect(s.Kind == ShapeKind.Shading ? s.Bounds : seen, move);
+                SaveFrame frame = FindRoom(state, s.Frame, seen, target.Bounds);
+                bool leave = LeavesCrop(s.Container, s, target.Bounds);
+                GrowBoxes(s.Container, new[] { target });
+                Matrix there = leave ? s.Container.StartCtm : frame != null ? frame.Saved.Ctm : Matrix.Identity;
+                if ((leave || frame != null) && there.TryInvert(out inv))
+                {
+                    w.Raw("\nq ");
+                    Transform(w, move * inv);
+                    // A cropped picture moves together with its crop.
+                    if (!state.OwnClip.Inflate(0.01).Contains(all)) CopyClips(w, data, state.Clips);
+                    Transform(w, state.Ctm);
+                    CopyState(w, data, state, true);
+                    w.Bytes(body.Buffer, 0, body.Length).Raw(" Q\n");
+                    Cut(d, s.Start, s.End, Remainder(s), false);
+                    if (leave) d.Tail.Bytes(w.Buffer, 0, w.Length);
+                    else Cut(d, frame.End, frame.End, w.ToArray(), false);
+                    return;
+                }
+            }
+            // What was mixed into the path sets the state for the path itself, a clip only for what follows.
+            if (s.Mixed) w.Bytes(Remainder(s)).Byte(' ');
+            w.Raw("q ");
+            if (!move.IsIdentity && state.Ctm.TryInvert(out inv)) Transform(w, state.Ctm * move * inv);
+            w.Bytes(body.Buffer, 0, body.Length).Raw(" Q ");
+            if (!s.Mixed) w.Bytes(Remainder(s));
+            Cut(d, s.Start, s.End, w.ToArray(), false);
+        }
+
+        /// <summary>Paints a filled shape on top of the page.</summary>
+        public void AddCover(Quad q, int color)
+        {
+            ByteWriter w = DraftFor(model.Root).Tail;
+            w.Raw("q ");
+            Rgb(w, color, true, false);
+            for (int i = 0; i < 4; i++) w.Num(q[i].X).Byte(' ').Num(q[i].Y).Raw(i == 0 ? " m " : " l ");
+            w.Raw("h f Q\n");
+        }
+
+        // ---------------------------------------------------------------- finding room
+
+        /// <summary>
+        /// When the new position would be cut off by a clip (typical for spreadsheet cells), returns the
+        /// innermost q/Q pair after which there is room. Null when staying in place is right.
+        /// </summary>
+        private static SaveFrame FindRoom(GState s, SaveFrame frame, RectD before, RectD after)
+        {
+            RectD clip = s.OwnClip.Inflate(Slack);
+            if (after.IsEmpty || clip.Contains(after)) return null;
+            // What was cut off before the edit may stay so, as long as it does not get worse.
+            if (!clip.Contains(before) && before.Inflate(Slack).Contains(after)) return null;
+            for (SaveFrame f = frame; f != null; f = f.Outer)
+                if (f.End >= 0 && f.Saved.OwnClip.Inflate(Slack).Contains(after)) return f;
+            return null;
+        }
+
+        /// <summary>Forms and annotations cannot paint outside their box, so the box grows with the text.</summary>
+        private void GrowBoxes(Container c, IEnumerable<Quad> areas)
+        {
+            for (; c.Kind != ContainerKind.Page; c = c.Parent)
+            {
+                Matrix inv;
+                if (c.HasBox && c.StartCtm.TryInvert(out inv))
+                {
+                    Draft d = DraftFor(c);
+                    RectD box = d.Box ?? c.Box, need = box;
+                    foreach (Quad q in areas) need.Add(q.Transform(inv).Bounds);
+                    if (!box.Inflate(Slack * Math.Sqrt(Math.Abs(inv.Det))).Contains(need)) d.Box = need;
+                }
+                if (c.Kind == ContainerKind.Annotation) return;
+            }
+        }
+
+        /// <summary>
+        /// Tells whether an item that outgrows the box of its form has to be painted after the rest of the
+        /// form: growing the box alone would also uncover parts of other things that it crops.
+        /// </summary>
+        private bool LeavesCrop(Container c, PageItem item, RectD after)
+        {
+            if (after.IsEmpty || !c.HasBox || c.Kind == ContainerKind.Page) return false;
+            RectD box = Quad.FromRect(c.Box, c.StartCtm).Bounds;
+            if (box.Inflate(Slack).Contains(after)) return false;
+            bool crops = false;
+            foreach (ShapeItem s in model.Shapes)
+            {
+                if (s == item || !Within(s.Container, c)) continue;
+                // Being over or under a thin line hardly matters; anything filled does.
+                if (s.Z > item.Z && (s.Fill || s.Kind != ShapeKind.Path) && s.Bounds.Overlaps(after)) return false;
+                crops |= s.Kind == ShapeKind.Shading || !box.Inflate(0.01).Contains(s.Extent);
+            }
+            foreach (TextOp t in model.Texts)
+            {
+                if (t == item || plans.ContainsKey(t) || !Within(t.Container, c)) continue;
+                if (t.Z > item.Z && t.Bounds.Overlaps(after)) return false;
+                crops |= !box.Inflate(0.01).Contains(t.Bounds);
+            }
+            if (crops) DraftFor(c).KeepCrop = true;
+            return crops;
+        }
+
+        private static bool Within(Container c, Container of)
+        {
+            for (; c != null; c = c.Parent)
+                if (c == of) return true;
+            return false;
+        }
+
+        /// <summary>Area an edited glyph is going to cover, drawn a little tight.</summary>
+        private static Quad Box(TextOp t, Show g)
+        {
+            GState s = t.State;
+            double up = s.Font.UpSign * s.FontSize, w = Advance(t, g) * g.Look.Squeeze;
+            RectD b = s.Font.Vertical ? new RectD(-0.5 * s.FontSize, -g.X - w, 0.5 * s.FontSize, -g.X)
+                : new RectD(g.X, s.Ts + s.Font.Descent * 0.5 * up, g.X + w, s.Ts + s.Font.Ascent * 0.8 * up);
+            return Quad.FromRect(b, t.ToPage * g.Look.Move);
+        }
+
+        // ---------------------------------------------------------------- writing text operators
+
+        private void WritePlans()
+        {
+            foreach (TextOp t in planOrder)
+                foreach (Show g in plans[t].Added)
+                {
+                    g.Look.Before.Add(t.Bounds);
+                    if (g.Char == null || g.Char.Text != " ") g.Look.After.Add(Box(t, g).Bounds);
+                }
+
+            foreach (TextOp t in planOrder)
+            {
+                Plan p = plans[t];
+                Draft d = DraftFor(t.Container);
+                if (t.ActualTextStart >= 0) StripActualText(d, t);
+                List<Show> stay = new List<Show>();
+                int slot = -1;
+                for (int i = 0; i < p.Taken.Length; i++)
+                    if (!p.Taken[i]) stay.Add(new Show { X = t.Glyphs[i].X, Char = t.Glyphs[i].Char });
+                    else if (slot < 0) slot = stay.Count;
+
+                for (int i = 0; i < p.Added.Count;)
+                {
+                    Look look = p.Added[i].Look;
+                    List<Show> part = new List<Show>();
+                    List<Quad> area = new List<Quad>();
+                    for (; i < p.Added.Count && p.Added[i].Look == look; i++)
+                    {
+                        part.Add(p.Added[i]);
+                        area.Add(Box(t, p.Added[i]));
+                    }
+                    if (look.ToFront)
+                    {
+                        Container top = t.Container;
+                        while (top.Kind == ContainerKind.Form) top = top.Parent;
+                        GrowBoxes(top, area);
+                        Draft f = DraftFor(top);
+                        Standalone(f.Tail, f, t, part, look, top.StartCtm);
+                        f.MarkTail |= p.Mark;
+                        continue;
+                    }
+                    bool leave = LeavesCrop(t.Container, t, look.After);
+                    GrowBoxes(t.Container, area);
+                    if (leave)
+                    {
+                        Standalone(d.Tail, d, t, part, look, t.Container.StartCtm);
+                        d.MarkTail |= p.Mark;
+                        continue;
+                    }
+                    SaveFrame room = FindRoom(t.State, t.Frame, look.Before, look.After);
+                    if (room == null)
+                    {
+                        // Glyphs have absolute positions, so the order only matters for reading.
+                        stay.InsertRange(slot, part);
+                        slot += part.Count;
+                        continue;
+                    }
+                    ByteWriter w = new ByteWriter().Byte('\n');
+                    Standalone(w, d, t, part, look, room.Saved.Ctm);
+                    Cut(d, room.End, room.End, w.ToArray(), p.Mark);
+                }
+                Cut(d, t.Start, t.End, InPlace(d, t, stay), p.Mark);
+            }
+        }
+
+        /// <summary>Glyph width in text space, spacing excluded.</summary>
+        private static double Advance(TextOp t, Show g)
+        {
+            GState s = t.State;
+            if (g.Font != null) return g.Font.Width(g.Gid) * s.FontSize * s.Font.EmScale * s.Th;
+            if (g.Own != null) return g.Char.Width * s.FontSize * s.Font.EmScale * s.Th;
+            return s.Font.Vertical ? -g.Char.AdvanceY * s.FontSize : g.Char.Width * s.FontSize * s.Th;
+        }
+
+        /// <summary>Text state while glyphs are being written, compared with what the operator had.</summary>
+        private sealed class Pen
+        {
+            /// <summary>Position in the operator's text space; NaN when a matrix has to be written first.</summary>
+            public double X;
+            public DocFont Own;
+            public EmbeddedFont Font;
+            public double Squeeze = 1, Alpha = -1;
+            public int Color = -1;
+            public Look Moved;
+            public bool Mirrored, UsedMatrix;
+        }
+
+        /// <summary>Replacement for one operator that leaves everything after it unaffected.</summary>
+        private byte[] InPlace(Draft d, TextOp t, List<Show> glyphs)
+        {
+            GState s = t.State;
+            ByteWriter w = new ByteWriter();
+            if (t.Kind == '"') w.Num(t.WordSpace).Raw(" Tw ").Num(t.CharSpace).Raw(" Tc ");
+            if (t.Kind == '\'' || t.Kind == '"') w.Raw("T* ");
+
+            bool recolor = false;
+            foreach (Show g in glyphs)
+                if (g.Look != null && g.Look.Color >= 0) recolor = true;
+            // A colour inherited from outside a form cannot be named, so it is saved around the text instead.
+            bool split = recolor && t.Container.Kind != ContainerKind.Page && s.Tr < 4 && (Unset(s.Fill) || Unset(s.Stroke));
+            Pen pen = new Pen();
+            if (split)
+            {
+                w.Raw("ET q BT ");
+                pen.UsedMatrix = true;
+                pen.X = double.NaN;
+            }
+            WriteGlyphs(w, d, t, glyphs, pen, true);
+            if (split) w.Raw("ET Q BT ");
+            else
+            {
+                SetPaint(w, d, t, pen, -1, -1);
+                if (pen.Font != null || pen.Own != null) OwnFont(w, d, t);
+                if (pen.Squeeze != 1) w.Num(s.Th * 100).Raw(" Tz ");
+            }
+
+            if (!pen.UsedMatrix)
+            {
+                if (t.Follow == Follow.Pen) Jump(w, t, t.Advance - pen.X);
+            }
+            else if (t.Follow == Follow.Line) w.Mat(t.Tlm).Raw(" Tm");
+            else if (t.Follow == Follow.Pen) RestorePen(w, t);
+
+            int n = w.Length;
+            while (n > 0 && w.Buffer[n - 1] == ' ') n--;
+            byte[] b = new byte[n];
+            Buffer.BlockCopy(w.Buffer, 0, b, 0, n);
+            return b;
+        }
+
+        private static bool Unset(Paint p) { return p.ColorStart < 0 && p.SpaceStart < 0; }
+
+        /// <summary>Brings back both the line matrix and the pen position, as if the original text had been shown.</summary>
+        private static void RestorePen(ByteWriter w, TextOp t)
+        {
+            Matrix inv;
+            if (t.Tlm.TryInvert(out inv))
+            {
+                PointD o = (t.Tm * inv).Apply(0, 0);
+                bool vert = t.State.Font.Vertical;
+                double along = vert ? -o.Y : o.X, across = vert ? o.X : o.Y;
+                if (Math.Abs(across) < 1e-6 * Math.Max(1, Math.Abs(t.State.FontSize)))
+                {
+                    w.Mat(t.Tlm).Raw(" Tm ");
+                    Jump(w, t, along + t.Advance);
+                    return;
+                }
+            }
+            w.Mat(t.Shift(t.Advance) * t.Tm).Raw(" Tm");
+        }
+
+        /// <summary>Text space distance covered by a TJ number of -1000 (or +1000 when writing vertically).</summary>
+        private static double Em(TextOp t, bool foreign, double squeeze)
+        {
+            GState s = t.State;
+            double em = s.FontSize * (foreign ? s.Font.EmScale : 1);
+            return s.Font.Vertical ? -em : em * s.Th * squeeze;
+        }
+
+        /// <summary>Moves the pen by a distance in text space without showing anything.</summary>
+        private static void Jump(ByteWriter w, TextOp t, double by)
+        {
+            double em = Em(t, false, 1), n = em == 0 ? 0 : Math.Round(-by * 1000 / em, 3);
+            if (Math.Abs(n) >= 0.02) w.Raw("[").Num(n).Raw("] TJ");
+        }
+
+        private void WriteGlyphs(ByteWriter w, Draft d, TextOp t, List<Show> glyphs, Pen pen, bool inPlace)
+        {
+            GState s = t.State;
+            Matrix inv;
+            bool canMove = s.Ctm.TryInvert(out inv) && inPlace;
+            List<byte> run = new List<byte>();
+            bool open = false;
+            foreach (Show g in glyphs)
+            {
+                Look look = g.Look;
+                double squeeze = look == null ? 1 : look.Squeeze, alpha = look == null || !inPlace ? -1 : look.Alpha;
+                int color = look == null || !inPlace ? -1 : look.Color;
+                Look moved = canMove && look != null && !look.Move.IsIdentity ? look : null;
+                // Some Type 3 fonts are drawn upside down and turned over by the text matrix; a normal font is not.
+                bool foreign = g.Font != null || g.Own != null, mirrored = foreign && s.Font.UpSign < 0, place = moved != pen.Moved || mirrored != pen.Mirrored || double.IsNaN(pen.X);
+
+                if (open && (place || g.Font != pen.Font || g.Own != pen.Own || squeeze != pen.Squeeze || color != pen.Color || alpha != pen.Alpha))
+                {
+                    Flush(w, run);
+                    w.Raw("] TJ ");
+                    open = false;
+                }
+                if (place)
+                {
+                    Matrix m = t.Shift(g.X) * t.Tm;
+                    if (mirrored) m = new Matrix(1, 0, 0, -1, 0, 2 * s.Ts) * m;
+                    w.Mat(moved == null ? m : m * (s.Ctm * moved.Move * inv)).Raw(" Tm ");
+                    pen.X = g.X;
+                    pen.Moved = moved;
+                    pen.Mirrored = mirrored;
+                    pen.UsedMatrix = true;
+                }
+                if (g.Font != pen.Font || g.Own != pen.Own)
+                {
+                    if (g.Font != null) w.Name(FontName(d, g.Font)).Byte(' ').Num(s.FontSize * s.Font.EmScale).Raw(" Tf ");
+                    else if (g.Own != null) w.Name(AddResource(d, "Font", g.Own.Ref, "SPf")).Byte(' ').Num(s.FontSize * s.Font.EmScale).Raw(" Tf ");
+                    else OwnFont(w, d, t);
+                    pen.Font = g.Font;
+                    pen.Own = g.Own;
+                }
+                if (squeeze != pen.Squeeze)
+                {
+                    w.Num(s.Th * 100 * squeeze).Raw(" Tz ");
+                    pen.Squeeze = squeeze;
+                }
+                if (color != pen.Color || alpha != pen.Alpha) SetPaint(w, d, t, pen, color, alpha);
+
+                if (!open) w.Byte('[');
+                open = true;
+                double em = Em(t, foreign, squeeze), adj = em == 0 ? 0 : Math.Round((pen.X - g.X) * 1000 / em, 2);
+                if (adj != 0)
+                {
+                    Flush(w, run);
+                    w.Num(adj);
+                    pen.X -= adj / 1000 * em;
+                }
+                int code = g.Font != null ? g.Gid : g.Char.Code, len = g.Font != null ? 2 : g.Char.Len;
+                for (int i = len - 1; i >= 0; i--) run.Add((byte)(code >> (8 * i)));
+                double gap = s.Tc + (len == 1 && code == 32 ? s.Tw : 0);
+                pen.X += s.Font.Vertical ? Advance(t, g) - gap : (Advance(t, g) + gap * s.Th) * squeeze;
+            }
+            if (!open) return;
+            Flush(w, run);
+            w.Raw("] TJ ");
+        }
+
+        private static void Flush(ByteWriter w, List<byte> run)
+        {
+            if (run.Count > 0) w.Str(run.ToArray(), false);
+            run.Clear();
+        }
+
+        /// <summary>A complete text object that does not depend on where in the content it is placed.</summary>
+        private void Standalone(ByteWriter w, Draft target, TextOp t, List<Show> glyphs, Look look, Matrix ctmThere)
+        {
+            GState s = t.State;
+            Matrix inv;
+            if (!ctmThere.TryInvert(out inv)) inv = Matrix.Identity;
+            bool fill = s.Tr % 4 != 1, stroke = s.Tr % 4 == 1 || s.Tr % 4 == 2;
+            w.Raw("q ");
+            Transform(w, s.Ctm * look.Move * inv);
+            if (look.ToFront)
+            {
+                double fa = look.Alpha >= 0 ? look.Alpha : s.FillAlpha * s.GroupAlpha, sa = look.Alpha >= 0 ? look.Alpha : s.StrokeAlpha * s.GroupAlpha;
+                if (fa < 1 || sa < 1) w.Name(AddResource(target, "ExtGState", Opacity(fa, sa), "SPg")).Raw(" gs ");
+                CarryPaint(w, target, t.Container, s, true);
+                if (stroke) CarryPaint(w, target, t.Container, s, false);
+                if (stroke) w.Num(s.LineWidth).Raw(" w ");
+            }
+            else
+            {
+                CopyState(w, t.Container.Data, s, stroke);
+                if (look.Alpha >= 0) w.Name(AddResource(target, "ExtGState", Opacity(look.Alpha, look.Alpha), "SPg")).Raw(" gs ");
+            }
+            if (look.Color >= 0) Rgb(w, look.Color, fill, stroke);
+            w.Raw("BT ");
+            OwnFont(w, target, t);
+            w.Num(s.Tc).Raw(" Tc ").Num(s.Tw).Raw(" Tw ").Num(s.Th * 100).Raw(" Tz ").Num(s.Ts).Raw(" Ts ").Int(s.Tr & 3).Raw(" Tr ");
+            WriteGlyphs(w, target, t, glyphs, new Pen { X = double.NaN }, false);
+            w.Raw("ET Q\n");
+        }
+
+        private void OwnFont(ByteWriter w, Draft d, TextOp t)
+        {
+            GState s = t.State;
+            string name = s.FontName;
+            // Set by an ExtGState, inherited from outside the form, or used in another content stream.
+            if (name == null || d.Container != t.Container)
+            {
+                PdfDict all = name == null ? null : doc.GetDict(t.Container.Resources, "Font");
+                PdfObj font = all == null ? null : all[name];
+                name = AddResource(d, "Font", font ?? s.Font.Dict, "SPf");
+            }
+            w.Name(name).Byte(' ').Num(s.FontSize).Raw(" Tf ");
+        }
+
+        private string FontName(Draft d, EmbeddedFont f)
+        {
+            embedded.Reserve(f);
+            return AddResource(d, "Font", f.Ref, "SPf");
+        }
+
+        // ---------------------------------------------------------------- colour and graphics state
+
+        private static PdfDict Opacity(double fill, double stroke)
+        {
+            return new PdfDict().With("Type", new PdfName("ExtGState")).With("ca", new PdfNum(Math.Round(fill, 4))).With("CA", new PdfNum(Math.Round(stroke, 4)));
+        }
+
+        private static void Rgb(ByteWriter w, int color, bool fill, bool stroke)
+        {
+            string c = "";
+            for (int shift = 16; shift >= 0; shift -= 8) c += NumFormat.Format(Math.Round(((color >> shift) & 255) / 255.0, 4)) + " ";
+            if (fill) w.Raw(c).Raw("rg ");
+            if (stroke) w.Raw(c).Raw("RG ");
+        }
+
+        /// <summary>Switches colour and opacity inside a text object; -1 goes back to what the operator had.</summary>
+        private void SetPaint(ByteWriter w, Draft d, TextOp t, Pen pen, int color, double alpha)
+        {
+            GState s = t.State;
+            bool fill = s.Tr % 4 != 1, stroke = s.Tr % 4 == 1 || s.Tr % 4 == 2;
+            if (color != pen.Color)
+            {
+                if (color >= 0) Rgb(w, color, fill, stroke);
+                else
+                {
+                    if (fill) CopyPaint(w, t.Container.Data, s.Fill, "0 g ");
+                    if (stroke) CopyPaint(w, t.Container.Data, s.Stroke, "0 G ");
+                }
+                pen.Color = color;
+            }
+            if (alpha == pen.Alpha) return;
+            w.Name(AddResource(d, "ExtGState", alpha >= 0 ? Opacity(alpha, alpha) : Opacity(s.FillAlpha, s.StrokeAlpha), "SPg")).Raw(" gs ");
+            pen.Alpha = alpha;
+        }
+
+        /// <summary>Repeats the operators that set a colour.</summary>
+        private static void CopyPaint(ByteWriter w, byte[] data, Paint p, string initial)
+        {
+            if (p.SpaceStart >= 0) w.Bytes(data, p.SpaceStart, p.SpaceEnd - p.SpaceStart).Byte(' ');
+            if (p.ColorStart >= 0) w.Bytes(data, p.ColorStart, p.ColorEnd - p.ColorStart).Byte(' ');
+            if (Unset(p)) w.Raw(initial);
+        }
+
+        /// <summary>Sets a colour in another content stream, taking along the resources it names.</summary>
+        private void CarryPaint(ByteWriter w, Draft target, Container from, GState s, bool fill)
+        {
+            Paint p = fill ? s.Fill : s.Stroke;
+            if (Unset(p))
+            {
+                if (from.Outer != null) CarryPaint(w, target, from.Parent, from.Outer, fill);
+                else w.Raw(fill ? "0 g " : "0 G ");
+                return;
+            }
+            foreach (int[] r in new[] { new[] { p.SpaceStart, p.SpaceEnd }, new[] { p.ColorStart, p.ColorEnd } })
+            {
+                if (r[0] < 0) continue;
+                PdfLexer lx = new PdfLexer(from.Data, r[0], r[1]);
+                while (lx.Next() != Tok.Eof)
+                {
+                    if (lx.Type == Tok.Name)
+                    {
+                        string category = r[0] == p.SpaceStart ? "ColorSpace" : "Pattern";
+                        PdfDict all = doc.GetDict(from.Resources, category);
+                        PdfObj value = all == null ? null : all[lx.Text];
+                        w.Name(value == null || target.Container == from ? lx.Text : AddResource(target, category, value, "SPc"));
+                    }
+                    else w.Bytes(from.Data, lx.Start, lx.Pos - lx.Start);
+                    w.Byte(' ');
+                }
+            }
+        }
+
+        /// <summary>Repeats the operators that made up a graphics state, for content that moves elsewhere.</summary>
+        private static void CopyState(ByteWriter w, byte[] data, GState s, bool stroke)
+        {
+            List<string> names = new List<string>();
+            for (GsChain g = s.Gs; g != null; g = g.Older)
+                if (!names.Contains(g.Name)) names.Add(g.Name);
+            for (int i = names.Count - 1; i >= 0; i--) w.Name(names[i]).Raw(" gs ");
+            CopyPaint(w, data, s.Fill, "");
+            if (!stroke) return;
+            CopyPaint(w, data, s.Stroke, "");
+            w.Num(s.LineWidth).Raw(" w ");
+            foreach (int[] r in new[] { new[] { s.CapStart, s.CapEnd }, new[] { s.JoinStart, s.JoinEnd }, new[] { s.MiterStart, s.MiterEnd }, new[] { s.DashStart, s.DashEnd } })
+                if (r[1] > r[0]) w.Bytes(data, r[0], r[1] - r[0]).Byte(' ');
+        }
+
+        private static void CopyClips(ByteWriter w, byte[] data, ClipChain c)
+        {
+            if (c == null) return;
+            CopyClips(w, data, c.Older);
+            Matrix inv;
+            if (!c.Ctm.TryInvert(out inv)) return;
+            Transform(w, c.Ctm);
+            w.Bytes(data, c.Start, c.End - c.Start).Raw(" n ");
+            Transform(w, inv);
+        }
+
+        private static void Transform(ByteWriter w, Matrix m)
+        {
+            if (!m.IsIdentity) w.Mat(m).Raw(" cm ");
+        }
+
+        /// <summary>/ActualText overrides what copy and search see; after an edit it would still give the old words.</summary>
+        private void StripActualText(Draft d, TextOp t)
+        {
+            foreach (Splice s in d.Splices)
+                if (s.Start == t.ActualTextStart && s.End == t.ActualTextEnd) return;
+            PdfLexer lx = new PdfLexer(t.Container.Data, t.ActualTextStart, t.ActualTextEnd);
+            if (lx.Next() != Tok.Name) return;
+            ByteWriter w = new ByteWriter().Name(lx.Text);
+            lx.Next();
+            PdfObj p = lx.ParseObject(false);
+            PdfName named = p as PdfName;
+            PdfDict all = named == null ? null : doc.GetDict(t.Container.Resources, "Properties"), props = p as PdfDict ?? (all == null ? null : doc.GetDict(all, named.Value));
+            int id = props == null ? -1 : doc.GetInt(props, "MCID", -1);
+            if (id < 0) w.Raw(" BMC");
+            else w.Raw(" <</MCID ").Int(id).Raw(">> BDC");
+            Cut(d, t.ActualTextStart, t.ActualTextEnd, w.ToArray(), false);
+        }
+
+        // ---------------------------------------------------------------- content streams and resources
+
+        private Draft DraftFor(Container c)
+        {
+            Draft d;
+            if (!drafts.TryGetValue(c, out d)) drafts[c] = d = new Draft { Container = c };
+            return d;
+        }
+
+        private static void Cut(Draft d, int start, int end, byte[] with, bool mark)
+        {
+            d.Splices.Add(new Splice { Start = start, End = end, With = with, Mark = mark });
+        }
+
+        /// <summary>Name of a resource, added to the container's dictionary unless it is already there.</summary>
+        private string AddResource(Draft d, string category, PdfObj value, string prefix)
+        {
+            if (d.Resources == null) d.Resources = d.Container.Resources.Clone();
+            PdfDict group = doc.GetDict(d.Resources, category) ?? new PdfDict();
+            PdfRef r = value as PdfRef;
+            foreach (KeyValuePair<string, PdfObj> kv in group.Map)
+            {
+                PdfRef o = kv.Value as PdfRef;
+                if (ReferenceEquals(kv.Value, value) || (r != null && o != null && r.Num == o.Num)) return kv.Key;
+            }
+            int n = 1;
+            while (group.Has(prefix + n)) n++;
+            d.Resources[category] = group.Clone().With(prefix + n, value);
+            return prefix + n;
+        }
+
+        private byte[] NewData(Draft d)
+        {
+            Container c = d.Container;
+            byte[] old = c.Data;
+            ByteWriter w = new ByteWriter();
+            bool wrap = d.Tail.Length > 0 && (!c.EndsClean || d.KeepCrop);
+            if (wrap)
+            {
+                w.Raw("q\n");
+                if (d.KeepCrop) w.Num(c.Box.X0).Byte(' ').Num(c.Box.Y0).Byte(' ').Num(c.Box.Width).Byte(' ').Num(c.Box.Height).Raw(" re W n\n");
+                foreach (int[] q in c.StrayRestores) Cut(d, q[0], q[1], new byte[0], false);
+            }
+            // Operands without an operator, such as an array that is never closed, would swallow what comes next.
+            if (d.Tail.Length > 0) Cut(d, c.OpsEnd, old.Length, new byte[0], false);
+            // Splices at the same position stay in the order in which they were added.
+            int[] order = new int[d.Splices.Count];
+            for (int i = 0; i < order.Length; i++) order[i] = i;
+            Array.Sort(order, delegate(int a, int b)
+            {
+                int k = d.Splices[a].Start.CompareTo(d.Splices[b].Start);
+                return k != 0 ? k : a.CompareTo(b);
+            });
+            int pos = 0;
+            foreach (int i in order)
+            {
+                Splice s = d.Splices[i];
+                if (s.Start < pos) continue;
+                w.Bytes(old, pos, s.Start - pos);
+                pos = s.End;
+                if (s.With.Length == 0) continue;
+                if (w.Length > 0 && PdfLexer.IsRegular(w.Buffer[w.Length - 1]) && PdfLexer.IsRegular(s.With[0])) w.Byte(' ');
+                int from = w.Length;
+                w.Bytes(s.With);
+                if (s.Mark) result.Mark(c.Path, from, w.Length);
+                if (pos < old.Length && PdfLexer.IsRegular(old[pos]) && PdfLexer.IsRegular(s.With[s.With.Length - 1])) w.Byte(' ');
+            }
+            w.Bytes(old, pos, old.Length - pos);
+            if (d.Tail.Length == 0) return w.ToArray();
+
+            w.Byte('\n');
+            if (wrap)
+            {
+                if (c.EndsInText) w.Raw("ET ");
+                for (int i = 0; i <= c.OpenSaves; i++) w.Raw("Q ");
+                w.Byte('\n');
+            }
+            int tail = w.Length;
+            w.Bytes(d.Tail.Buffer, 0, d.Tail.Length);
+            if (d.MarkTail) result.Mark(c.Path, tail, w.Length);
+            return w.ToArray();
+        }
+
+        /// <summary>Applies everything as one undoable change.</summary>
+        public EditResult Apply()
+        {
+            bool nested = doc.InTransaction;
+            if (!nested) doc.Begin();
+            try
+            {
+                WritePlans();
+                foreach (EmbeddedFont f in usedFonts) embedded.Write(f);
+                // Children first: a copied form changes the name its parent invokes.
+                for (int i = model.Containers.Count - 1; i >= 0; i--)
+                {
+                    Draft d;
+                    if (drafts.TryGetValue(model.Containers[i], out d)) Store(d);
+                }
+                StoreAnnotations();
+                foreach (KeyValuePair<int, PdfObj> kv in added) doc.Set(kv.Key, kv.Value);
+                foreach (KeyValuePair<int, PdfDict> kv in others) doc.Set(kv.Key, kv.Value);
+                if (pageDict != null) doc.Set(model.Page.Num, pageDict);
+                if (!nested) result.Changes = doc.Commit();
+                return result;
+            }
+            catch
+            {
+                if (!nested) doc.Rollback();
+                throw;
+            }
+        }
+
+        private PdfDict EditPage() { return pageDict ?? (pageDict = model.Page.Dict.Clone()); }
+
+        private void Store(Draft d)
+        {
+            if (d.Splices.Count == 0 && d.Tail.Length == 0 && d.Box == null) return;
+            Container c = d.Container;
+            byte[] data = NewData(d);
+            if (c.Kind == ContainerKind.Page)
+            {
+                EditPage()["Contents"] = doc.Add(new PdfStream(new PdfDict(), data));
+                if (d.Resources != null) EditPage()["Resources"] = d.Resources;
+                return;
+            }
+
+            PdfDict sd = c.Stream.Dict.Clone();
+            foreach (string k in new[] { "Filter", "F", "DecodeParms", "DP", "Length" }) sd[k] = null;
+            if (d.Resources != null) sd["Resources"] = d.Resources;
+            if (d.Box != null) sd["BBox"] = PdfArray.Of(d.Box.Value.X0, d.Box.Value.Y0, d.Box.Value.X1, d.Box.Value.Y1);
+            PdfRef copy = doc.Add(new PdfStream(sd, data));
+            if (c.Kind == ContainerKind.Annotation)
+            {
+                SetAppearance(c, d, copy);
+                return;
+            }
+            // Other pages may use the same form, so this page gets its own copy.
+            Draft parent = DraftFor(c.Parent);
+            string name = AddResource(parent, "XObject", copy, "SPx");
+            Cut(parent, c.DoStart, c.DoEnd, new ByteWriter().Name(name).Raw(" Do").ToArray(), false);
+        }
+
+        // ---------------------------------------------------------------- annotations
+
+        private PdfDict EditAnnotation(int index)
+        {
+            PdfDict d;
+            if (annotations.TryGetValue(index, out d)) return d;
+            return annotations[index] = ((PdfDict)doc.Resolve(doc.GetArray(model.Page.Dict, "Annots")[index])).Clone();
+        }
+
+        private void SetAppearance(Container c, Draft d, PdfRef form)
+        {
+            PdfDict a = EditAnnotation(c.AnnotIndex);
+            PdfDict ap = doc.GetDict(a, "AP").Clone();
+            PdfDict states = doc.Get(ap, "N") as PdfDict;
+            if (states == null) ap["N"] = form;
+            else ap["N"] = states.Clone().With(doc.GetName(a, "AS"), form);
+            a["AP"] = ap;
+            if (d.Box != null)
+            {
+                RectD r = Quad.FromRect(d.Box.Value, c.StartCtm).Bounds;
+                a["Rect"] = PdfArray.Of(r.X0, r.Y0, r.X1, r.Y1);
+            }
+            if (newTexts.Count == 0) return;
+
+            // Viewers that rebuild the appearance take the words from these entries.
+            string text = TextOf(c);
+            if (c.AnnotSubtype == "FreeText") a["Contents"] = PdfStr.FromText(text);
+            a["RC"] = null;
+            if (c.AnnotSubtype == "Widget") SetFieldValue(a, text);
+        }
+
+        private string TextOf(Container c)
+        {
+            StringBuilder sb = new StringBuilder();
+            HashSet<TextLine> skip = new HashSet<TextLine>();
+            foreach (TextLine l in model.Lines)
+            {
+                Container top = l.Container;
+                while (top.Kind == ContainerKind.Form) top = top.Parent;
+                if (top != c || skip.Contains(l)) continue;
+                foreach (TextLine t in l.Twins) skip.Add(t);
+                string s;
+                if (!newTexts.TryGetValue(l, out s)) s = l.Text;
+                if (s.Length == 0) continue;
+                if (sb.Length > 0) sb.Append('\r');
+                sb.Append(s);
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>A text field keeps its value in the field dictionary, which may be a parent of the widget.</summary>
+        private void SetFieldValue(PdfDict widget, string text)
+        {
+            PdfDict d = widget;
+            int num = 0;
+            for (int depth = 0; d != null && !d.Has("FT") && depth < 10; depth++)
+            {
+                PdfRef r = d["Parent"] as PdfRef;
+                num = r == null ? 0 : r.Num;
+                d = doc.Resolve(r) as PdfDict;
+            }
+            if (d == null || doc.GetName(d, "FT") != "Tx") return;
+            if (num == 0) d["V"] = PdfStr.FromText(text);
+            else others[num] = d.Clone().With("V", PdfStr.FromText(text));
+        }
+
+        private void MoveAnnotation(int index, Matrix move)
+        {
+            PdfDict a = EditAnnotation(index);
+            double[] v = doc.GetNums(a, "Rect", 4);
+            RectD b = Quad.FromRect(new RectD(v[0], v[1], v[2], v[3]), move).Bounds;
+            a["Rect"] = PdfArray.Of(b.X0, b.Y0, b.X1, b.Y1);
+            foreach (string k in new[] { "QuadPoints", "L", "Vertices", "CL" })
+                if (doc.GetArray(a, k) != null) a[k] = MovePoints(doc.GetArray(a, k), move);
+            PdfArray ink = doc.GetArray(a, "InkList");
+            if (ink == null) return;
+            PdfArray n = new PdfArray();
+            foreach (PdfObj o in ink.Items)
+            {
+                PdfArray p = doc.Resolve(o) as PdfArray;
+                if (p != null) n.Items.Add(MovePoints(p, move));
+            }
+            a["InkList"] = n;
+        }
+
+        private PdfArray MovePoints(PdfArray p, Matrix m)
+        {
+            PdfArray n = new PdfArray();
+            for (int i = 0; i + 1 < p.Count; i += 2)
+            {
+                PdfNum x = doc.Resolve(p[i]) as PdfNum, y = doc.Resolve(p[i + 1]) as PdfNum;
+                PointD t = m.Apply(x == null ? 0 : x.Value, y == null ? 0 : y.Value);
+                n.Items.Add(new PdfNum(t.X));
+                n.Items.Add(new PdfNum(t.Y));
+            }
+            return n;
+        }
+
+        private void StoreAnnotations()
+        {
+            if (annotations.Count == 0 && removedAnnotations.Count == 0) return;
+            PdfArray old = doc.GetArray(model.Page.Dict, "Annots"), list = old.Clone();
+            bool listChanged = removedAnnotations.Count > 0;
+            foreach (KeyValuePair<int, PdfDict> kv in annotations)
+            {
+                PdfRef r = old[kv.Key] as PdfRef;
+                if (r != null) doc.Set(r.Num, kv.Value);
+                else
+                {
+                    list.Items[kv.Key] = kv.Value;
+                    listChanged = true;
+                }
+            }
+
+            // Popups and replies go together with the annotation they belong to.
+            HashSet<int> gone = new HashSet<int>();
+            for (int before = -1; before != removedAnnotations.Count;)
+            {
+                before = removedAnnotations.Count;
+                foreach (int i in removedAnnotations)
+                    if (old[i] is PdfRef) gone.Add(((PdfRef)old[i]).Num);
+                for (int i = 0; i < old.Count; i++)
+                {
+                    PdfDict a = doc.Resolve(old[i]) as PdfDict;
+                    PdfRef to = a == null ? null : (doc.GetName(a, "Subtype") == "Popup" ? a["Parent"] : a["IRT"]) as PdfRef;
+                    if (to != null && gone.Contains(to.Num)) removedAnnotations.Add(i);
+                }
+            }
+            List<int> order = new List<int>(removedAnnotations);
+            order.Sort();
+            for (int i = order.Count - 1; i >= 0; i--)
+            {
+                PdfRef r = old[order[i]] as PdfRef;
+                list.Items.RemoveAt(order[i]);
+                if (r == null) continue;
+                RemoveField(r);
+                // Whatever still refers to it (structure tree, actions) now refers to nothing.
+                doc.Set(r.Num, PdfNull.Value);
+            }
+            if (listChanged) EditPage()["Annots"] = list;
+        }
+
+        /// <summary>Takes a deleted form field out of the field tree.</summary>
+        private void RemoveField(PdfRef r)
+        {
+            PdfDict field = doc.GetObj(r.Num) as PdfDict;
+            if (field == null || doc.GetName(field, "Subtype") != "Widget") return;
+            PdfRef parent = field["Parent"] as PdfRef, form = doc.Root["AcroForm"] as PdfRef, root = doc.Trailer["Root"] as PdfRef;
+            if (parent != null)
+            {
+                PdfDict p = Other(parent);
+                if (p != null) p["Kids"] = Without(doc.GetArray(p, "Kids"), r.Num);
+                return;
+            }
+            PdfDict f = form != null ? Other(form) : doc.GetDict(doc.Root, "AcroForm");
+            if (f == null) return;
+            if (form == null)
+            {
+                f = f.Clone();
+                Other(root)["AcroForm"] = f;
+            }
+            f["Fields"] = Without(doc.GetArray(f, "Fields"), r.Num);
+        }
+
+        /// <summary>Editable copy of an object outside the page.</summary>
+        private PdfDict Other(PdfRef r)
+        {
+            PdfDict d;
+            if (others.TryGetValue(r.Num, out d)) return d;
+            d = doc.Resolve(r) as PdfDict;
+            return d == null ? null : others[r.Num] = d.Clone();
+        }
+
+        private static PdfArray Without(PdfArray a, int num)
+        {
+            if (a == null) return null;
+            PdfArray c = a.Clone();
+            c.Items.RemoveAll(delegate(PdfObj o)
+            {
+                PdfRef x = o as PdfRef;
+                return x != null && x.Num == num;
+            });
+            return c;
+        }
+    }
+}

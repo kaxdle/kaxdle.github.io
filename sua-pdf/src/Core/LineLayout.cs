@@ -1,0 +1,507 @@
+using System;
+using System.Collections.Generic;
+using System.Text;
+
+namespace SuaPdf.Core
+{
+    /// <summary>What the user wants done with a line. Unset members leave that aspect alone.</summary>
+    public sealed class LineChange
+    {
+        public string Text;
+
+        /// <summary>Move, rotation or scaling in page space.</summary>
+        public Matrix Move = Matrix.Identity;
+
+        /// <summary>An installed font for the whole line ...</summary>
+        public FontFace Font;
+
+        /// <summary>... or one that is already in the document, usually taken from another line.</summary>
+        public DocFont Own;
+
+        /// <summary>0xRRGGBB, or -1 to keep the colour.</summary>
+        public int Color = -1;
+
+        /// <summary>Opacity 0..1, or -1 to keep it.</summary>
+        public double Alpha = -1;
+
+        /// <summary>What stays in place when the text becomes longer or shorter.</summary>
+        public Edge Keep = Edge.Auto;
+
+        /// <summary>Squeeze a text that became longer into the width it had before.</summary>
+        public bool FitWidth;
+
+        /// <summary>Give every character its natural distance again, for lines that other programs tore apart.</summary>
+        public bool Respace;
+
+        /// <summary>Paint the line after everything else on the page.</summary>
+        public bool ToFront;
+
+        public bool IsEmpty
+        {
+            get { return Text == null && Move.IsIdentity && Font == null && Own == null && Color < 0 && Alpha < 0 && !ToFront && !Respace; }
+        }
+    }
+
+    /// <summary>One glyph of the edited line at its new place.</summary>
+    internal struct Placed
+    {
+        /// <summary>Operator that supplies font size, spacing, colour and painting position.</summary>
+        public TextOp Op;
+
+        /// <summary>Glyph of the operator's own font, or of <see cref="Own"/> when set ...</summary>
+        public FontChar Char;
+
+        /// <summary>Another font that was already in the document.</summary>
+        public DocFont Own;
+
+        /// <summary>... or of a system font added to the document.</summary>
+        public EmbeddedFont Font;
+        public int Gid;
+
+        /// <summary>Start along the line in page units.</summary>
+        public double S;
+
+        /// <summary>Visible width in page units.</summary>
+        public double Width;
+
+        /// <summary>Which word of the line this belongs to, counted from 0.</summary>
+        public int Word;
+        public bool Blank;
+    }
+
+    /// <summary>
+    /// Lays an edited line out again. Unchanged characters keep their exact glyphs and spacing;
+    /// typed characters use the original font when it has them and a matching system font when not.
+    /// </summary>
+    internal sealed class LineLayout
+    {
+        private struct Unit
+        {
+            /// <summary>Cluster of the original line, or -1 for typed text.</summary>
+            public int Old;
+            public string Text;
+            public FontFace Face;
+            public DocFont Own;
+            public TextOp Style;
+        }
+
+        private readonly PageModel model;
+        private readonly TextLine line;
+        private readonly LineChange change;
+        private readonly FontLibrary library;
+        private readonly EmbeddedFonts embedded;
+        private readonly List<string> notes;
+        private readonly bool respaced;
+        private readonly Edge keep;
+        public readonly List<Placed> Glyphs = new List<Placed>();
+
+        /// <summary>Extra horizontal scaling, below 1 when the text was squeezed.</summary>
+        public double Squeeze = 1;
+
+        public LineLayout(PageModel model, TextLine line, LineChange change, Edge keep, FontLibrary library, EmbeddedFonts embedded, List<string> notes)
+        {
+            this.model = model;
+            this.line = line;
+            this.change = change;
+            this.keep = keep;
+            this.library = library;
+            this.embedded = embedded;
+            this.notes = notes;
+            respaced = change.Respace || change.Own != null;
+            List<Unit> units = BuildUnits();
+            ChooseFonts(units);
+            Place(units);
+        }
+
+        /// <summary>Single line, composed characters, no control characters.</summary>
+        public static string Clean(string s)
+        {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (char.IsSurrogatePair(s, i)) sb.Append(c).Append(s[++i]);
+                else if (c == '\u00A0' || c == '\t' || c == '\n') sb.Append(' ');
+                else if (c >= 32 && c != 127 && !char.IsSurrogate(c)) sb.Append(c);
+            }
+            return sb.ToString().Normalize(NormalizationForm.FormC);
+        }
+
+        /// <summary>Splits text into code points, the units fonts map to glyphs.</summary>
+        public static IEnumerable<string> Characters(string s)
+        {
+            for (int i = 0; i < s.Length; i++)
+            {
+                int n = char.IsSurrogatePair(s, i) ? 2 : 1;
+                yield return s.Substring(i, n);
+                i += n - 1;
+            }
+        }
+
+        private List<Unit> BuildUnits()
+        {
+            List<Cluster> cl = line.Clusters;
+            int n = cl.Count, p = 0, q = n, pos = 0;
+            string text = change.Text == null ? line.Text : Clean(change.Text);
+            int end = text.Length;
+            while (p < n && string.CompareOrdinal(text, pos, cl[p].Text, 0, cl[p].Text.Length) == 0) pos += cl[p++].Text.Length;
+            while (q > p)
+            {
+                string t = cl[q - 1].Text;
+                if (end - t.Length < pos || string.CompareOrdinal(text, end - t.Length, t, 0, t.Length) != 0) break;
+                end -= t.Length;
+                q--;
+            }
+
+            List<Unit> units = new List<Unit>();
+            for (int i = 0; i < p; i++) units.Add(Old(i));
+            TextOp style = StyleFor(p, q);
+            foreach (string ch in Characters(text.Substring(pos, end - pos))) units.Add(new Unit { Old = -1, Text = ch, Style = style });
+            for (int i = q; i < n; i++) units.Add(Old(i));
+            return units;
+        }
+
+        private Unit Old(int i)
+        {
+            Cluster c = line.Clusters[i];
+            return new Unit { Old = i, Text = c.Text, Style = c.IsGap ? StyleFor(i, i) : line.Glyphs[c.First].Op };
+        }
+
+        /// <summary>Typed text looks like what it replaces, else like the text before it.</summary>
+        private TextOp StyleFor(int from, int to)
+        {
+            for (int i = from; i < to; i++)
+                if (IsInk(i)) return OpOf(i);
+            int before = from - 1, after = to;
+            while (before >= 0 && !IsInk(before)) before--;
+            while (after < line.Clusters.Count && !IsInk(after)) after++;
+            if (after == line.Clusters.Count) return before < 0 ? line.First : OpOf(before);
+            if (before < 0) return OpOf(after);
+            // Behind a space, the space tells which side the new text belongs to. A space alone proves
+            // nothing: at the end of a line it often comes from some other font.
+            bool space = from - 1 > before && !line.Clusters[from - 1].IsGap;
+            return space && SameLook(OpOf(from - 1), OpOf(after)) && !SameLook(OpOf(from - 1), OpOf(before)) ? OpOf(after) : OpOf(before);
+        }
+
+        private bool IsInk(int cluster) { return !line.Clusters[cluster].IsGap && line.Clusters[cluster].Text != " "; }
+
+        private TextOp OpOf(int cluster) { return line.Glyphs[line.Clusters[cluster].First].Op; }
+
+        private static bool SameLook(TextOp a, TextOp b)
+        {
+            return a.State.Font == b.State.Font && Math.Abs(a.State.FontSize - b.State.FontSize) < 1e-6 && a.State.Fill.Argb == b.State.Fill.Argb;
+        }
+
+        private static bool IsPlaceholder(string s) { return s.Length == 1 && s[0] >= '\uE000' && s[0] <= '\uF8FF'; }
+
+        private void ChooseFonts(List<Unit> units)
+        {
+            // Replacement fonts are written for horizontal text only.
+            if (change.Font != null && !line.Vertical)
+            {
+                for (int i = units.Count - 1; i >= 0; i--)
+                {
+                    Unit u = units[i];
+                    if (IsOldGap(u) || IsPlaceholder(u.Text)) continue;
+                    FontFace face = change.Font.Has(u.Text) ? change.Font : library.FindSimilar(u.Style.State.Font, u.Text);
+                    if (face == null) continue;
+                    if (face != change.Font) Note("“" + u.Text + "” không có trong " + change.Font + ", dùng " + face);
+                    Retype(units, i, face);
+                }
+                return;
+            }
+            if (respaced)
+                for (int i = units.Count - 1; i >= 0; i--) Loosen(units, i);
+
+            for (int from = 0; from < units.Count;)
+            {
+                if (units[from].Text == " ")
+                {
+                    from++;
+                    continue;
+                }
+                int to = from;
+                StringBuilder word = new StringBuilder(), missing = new StringBuilder();
+                while (to < units.Count && units[to].Text != " ")
+                {
+                    Unit u = units[to];
+                    if (!IsPlaceholder(u.Text)) word.Append(u.Text);
+                    if (u.Old < 0 && !FindInDocument(ref u)) missing.Append(u.Text);
+                    units[to++] = u;
+                }
+                int before = units.Count;
+                if (missing.Length > 0) Replace(units, from, to, word.ToString(), missing.ToString());
+                from = to + units.Count - before;
+            }
+        }
+
+        private bool IsOldGap(Unit u) { return u.Old >= 0 && line.Clusters[u.Old].IsGap; }
+
+        /// <summary>The font whose look the text is supposed to have.</summary>
+        private PdfFont Wanted(Unit u) { return change.Own != null ? change.Own.Font : u.Style.State.Font; }
+
+        /// <summary>Frees a character of the original line from its old place and, if asked, its old font.</summary>
+        private void Loosen(List<Unit> units, int i)
+        {
+            Unit u = units[i];
+            if (u.Old < 0 || IsPlaceholder(u.Text)) return;
+            if (IsOldGap(u) || Wanted(u).Encode(u.Text) != null)
+            {
+                u.Old = -1;
+                units[i] = u;
+            }
+            else if (change.Own != null) Retype(units, i, null);
+        }
+
+        /// <summary>Looks for a typed character in the fonts the document brought along.</summary>
+        private bool FindInDocument(ref Unit u)
+        {
+            PdfFont font = Wanted(u);
+            if (change.Own != null ? Offers(change.Own, ref u) : font.Encode(u.Text) != null) return true;
+            foreach (DocFont f in model.Sisters(font))
+                if (Offers(f, ref u)) return true;
+            // Letters of one word should share a typeface; symbols and ideographs come from another one anyway.
+            if (u.Text[0] < '\u2000' || !PageModel.Replaceable(font)) return false;
+            foreach (TextOp t in line.Ops())
+                if (t.State.Font.Bold == font.Bold && t.State.Font.Italic == font.Italic && PageModel.Replaceable(t.State.Font) && Offers(model.FontOf(t), ref u)) return true;
+            return false;
+        }
+
+        private static bool Offers(DocFont f, ref Unit u)
+        {
+            if (f.Font.Encode(u.Text) == null) return false;
+            u.Own = f;
+            return true;
+        }
+
+        /// <summary>Turns a unit into typed text of another font. Ligatures come apart into their letters.</summary>
+        private static void Retype(List<Unit> units, int i, FontFace face)
+        {
+            Unit u = units[i];
+            units.RemoveAt(i);
+            foreach (string ch in Characters(u.Text)) units.Insert(i++, new Unit { Old = -1, Text = ch, Face = face, Style = u.Style });
+        }
+
+        private void Replace(List<Unit> units, int from, int to, string word, string missing)
+        {
+            PdfFont font = null;
+            for (int i = from; i < to; i++)
+                if (units[i].Old < 0) font = Wanted(units[i]);
+            FontFace same = library.FindSame(font);
+            // The very same typeface is installed: fill in just the missing glyphs, nobody can tell.
+            bool exact = same != null && same.Has(missing) && !line.Vertical;
+            FontFace face = exact ? same : line.Vertical ? null : library.FindSimilar(font, word) ?? library.FindSimilar(font, missing);
+            if (face == null) Note("Máy không có font nào chứa “" + missing + "”, ký tự này bị bỏ qua");
+            else if (!exact) Note("Font gốc " + font.Name + " thiếu “" + missing + "”, từ này dùng " + face);
+            for (int i = to - 1; face != null && i >= from; i--)
+            {
+                Unit u = units[i];
+                bool lacking = u.Old < 0 && u.Own == null && (change.Own != null || u.Style.State.Font.Encode(u.Text) == null);
+                // A word mixing two typefaces looks broken, so without the exact font the whole word changes.
+                if (exact ? lacking : !IsPlaceholder(u.Text) && face.Has(u.Text)) Retype(units, i, face);
+            }
+        }
+
+        private void Note(string s)
+        {
+            if (!notes.Contains(s)) notes.Add(s);
+        }
+
+        // ---------------------------------------------------------------- positions
+
+        private double NextOf(int cluster)
+        {
+            Cluster c = line.Clusters[cluster];
+            return c.IsGap ? c.S1 : line.Glyphs[c.First + c.Count - 1].Next;
+        }
+
+        /// <summary>
+        /// Spacing the line uses on top of the font's own: between letters (a stretched heading) and
+        /// between words (justified text). Typed text gets the same, or it would stick out.
+        /// </summary>
+        private void Measure(out double letter, out double word)
+        {
+            List<double> letters = new List<double>(), words = new List<double>();
+            for (int i = 0; i + 1 < line.Clusters.Count; i++)
+            {
+                if (!IsVisible(i)) continue;
+                if (IsVisible(i + 1)) letters.Add(line.Clusters[i + 1].S0 - NextOf(i));
+                else if (i + 2 < line.Clusters.Count && IsVisible(i + 2)) words.Add(line.Clusters[i + 2].S0 - NextOf(i));
+            }
+            letter = letters.Count < 4 ? 0 : Median(letters);
+            if (Math.Abs(letter) < 0.005 * line.Em || letter > 0.6 * line.Em || letter < -0.2 * line.Em) letter = 0;
+            word = words.Count == 0 ? double.NaN : Median(words);
+        }
+
+        private bool IsVisible(int cluster) { return line.Clusters[cluster].Text != " "; }
+
+        private static double Median(List<double> v)
+        {
+            v.Sort();
+            return v[v.Count / 2];
+        }
+
+        /// <summary>Page units per text space unit along the writing direction, signed.</summary>
+        public static double UnitScale(TextOp t)
+        {
+            GState s = t.State;
+            Matrix m = t.ToPage;
+            return s.Font.Vertical ? Math.Sign(s.FontSize) * m.ApplyVector(0, 1).Length : Math.Sign(s.FontSize * s.Th) * m.ApplyVector(1, 0).Length;
+        }
+
+        private void Place(List<Unit> units)
+        {
+            if (line.Clusters.Count == 0) return;
+            double letter = 0, space = double.NaN;
+            if (!respaced && change.Font == null) Measure(out letter, out space);
+
+            double pen = line.Clusters[0].S0, shift = 0;
+            int lastOld = -1, word = 0;
+            bool typed = false, afterSpace = false, afterInk = false, started = false;
+            foreach (Unit u in units)
+            {
+                bool blank = u.Text == " ", behindSpace = afterSpace;
+                if (!blank && afterSpace && started) word++;
+                if (!blank) started = true;
+                afterSpace = blank;
+                if (u.Old >= 0)
+                {
+                    Cluster c = line.Clusters[u.Old];
+                    if (typed || lastOld != u.Old - 1)
+                    {
+                        double kern = !typed || blank ? (u.Old > 0 ? c.S0 - NextOf(u.Old - 1) : 0) : behindSpace ? 0 : letter;
+                        if (Math.Abs(kern) > 0.6 * line.Em) kern = 0;
+                        shift = pen + kern - c.S0;
+                    }
+                    for (int i = c.First; i < c.First + c.Count; i++)
+                    {
+                        LineGlyph g = line.Glyphs[i];
+                        Glyphs.Add(new Placed { Op = g.Op, Char = g.Char, S = g.S0 + shift, Width = g.S1 - g.S0, Word = word, Blank = blank });
+                    }
+                    pen = NextOf(u.Old) + shift;
+                    lastOld = u.Old;
+                    typed = false;
+                    afterInk = !blank;
+                    continue;
+                }
+
+                if (!blank && afterInk) pen += letter;
+                else if (!blank && behindSpace && !typed && !respaced && lastOld >= 0 && lastOld + 1 < line.Clusters.Count)
+                {
+                    // Behind an old space, start where the old word did.
+                    double kern = line.Clusters[lastOld + 1].S0 - NextOf(lastOld);
+                    if (Math.Abs(kern) <= 0.6 * line.Em) pen += kern;
+                }
+                typed = true;
+                double before = pen;
+                pen = Type(u, pen, word);
+                if (blank && !double.IsNaN(space)) pen = before + space;
+                afterInk = !blank;
+            }
+            Align(word);
+        }
+
+        /// <summary>Adds a typed character and returns where the next one starts.</summary>
+        private double Type(Unit u, double pen, int word)
+        {
+            GState s = u.Style.State;
+            bool blank = u.Text == " ";
+            double gap = s.Tc + (blank ? s.Tw : 0), size = s.FontSize * s.Font.EmScale;
+            if (u.Face != null)
+            {
+                EmbeddedFont f = embedded.Get(u.Face);
+                int gid = f.Glyph(u.Text);
+                if (gid != 0)
+                {
+                    embedded.Use(f, gid, u.Text);
+                    return Put(new Placed { Op = u.Style, Font = f, Gid = gid, Word = word, Blank = blank }, pen, f.Width(gid) * size * s.Th, gap);
+                }
+            }
+            FontChar[] codes = (u.Own == null ? s.Font : u.Own.Font).Encode(u.Text);
+            // Without a space glyph, leave a gap of the usual width.
+            if (codes == null) return blank ? pen + 0.25 * line.Em : pen;
+            foreach (FontChar c in codes)
+                pen = Put(new Placed { Op = u.Style, Char = c, Own = u.Own, Word = word, Blank = blank }, pen, s.Font.Vertical ? -c.AdvanceY * s.FontSize : c.Width * (u.Own == null ? s.FontSize : size) * s.Th, gap);
+            return pen;
+        }
+
+        /// <summary>Adds a glyph and returns where the next one starts. Width and gap are in text space.</summary>
+        private double Put(Placed p, double pen, double width, double gap)
+        {
+            GState s = p.Op.State;
+            double unit = UnitScale(p.Op);
+            p.S = pen;
+            p.Width = width * unit;
+            Glyphs.Add(p);
+            return pen + (width + (s.Font.Vertical ? -gap : gap * s.Th)) * unit;
+        }
+
+        /// <summary>Moves the finished text so that the edge the line was aligned to stays where it was.</summary>
+        private void Align(int gaps)
+        {
+            double a, b, s0 = double.MaxValue, s1 = double.MinValue;
+            foreach (Placed p in Glyphs)
+            {
+                if (p.Blank) continue;
+                s0 = Math.Min(s0, p.S);
+                s1 = Math.Max(s1, p.S + p.Width);
+            }
+            if (s1 < s0 || !line.Ink(out a, out b) || b <= a) return;
+            double extra = b - a - (s1 - s0);
+            if (Math.Abs(extra) < 1e-4 * line.Em) return;
+
+            if (keep == Edge.Both && gaps > 0)
+            {
+                double gap = Gaps() / gaps, share = extra / gaps, least = Math.Min(gap, 0.14 * line.Em), most = Math.Max(0.75 * line.Em, 1.5 * gap);
+                if (gap + share < least)
+                {
+                    share = least - gap;
+                    // A little squeeze goes unnoticed; more than that only when asked for.
+                    double fit = (b - a) / (s1 - s0 + share * gaps);
+                    if (fit < 0.93 && !change.FitWidth) share = 0;
+                    else Squeeze = fit;
+                }
+                else if (gap + share > most) share = 0;
+                if (share != 0) Transform(p => p.S + share * p.Word);
+                if (Squeeze != 1) Transform(p => s0 + (p.S - s0) * Squeeze);
+                return;
+            }
+            if (extra < 0 && change.FitWidth)
+            {
+                Squeeze = (b - a) / (s1 - s0);
+                Transform(p => a + (p.S - s0) * Squeeze);
+                return;
+            }
+            double by = keep == Edge.End ? b - s1 : keep == Edge.Center ? (a + b - s0 - s1) / 2 : 0;
+            if (by != 0) Transform(p => p.S + by);
+        }
+
+        private void Transform(Func<Placed, double> position)
+        {
+            for (int i = 0; i < Glyphs.Count; i++)
+            {
+                Placed p = Glyphs[i];
+                p.S = position(p);
+                Glyphs[i] = p;
+            }
+        }
+
+        /// <summary>Total distance between the words as laid out.</summary>
+        private double Gaps()
+        {
+            double sum = 0, end = double.NaN;
+            int word = 0;
+            foreach (Placed p in Glyphs)
+            {
+                if (p.Blank) continue;
+                if (p.Word != word)
+                {
+                    sum += p.S - end;
+                    word = p.Word;
+                }
+                end = p.S + p.Width;
+            }
+            return sum;
+        }
+    }
+}

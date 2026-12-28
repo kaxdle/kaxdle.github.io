@@ -1,0 +1,190 @@
+using System;
+using System.Diagnostics;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using SuaPdf.Core;
+
+namespace SuaPdf.Tests
+{
+    internal static class Program
+    {
+        private static int Main(string[] args)
+        {
+            Console.OutputEncoding = Encoding.UTF8;
+            string cmd = args.Length == 0 ? "test" : args[0];
+            try
+            {
+                switch (cmd)
+                {
+                    case "dump":
+                        return Dump(args);
+                    case "glyphs":
+                        return Glyphs(args);
+                    case "draw":
+                        {
+                            PdfDocument d = PdfDocument.Load(File.ReadAllBytes(args[1]), args.Length > 4 ? args[4] : null);
+                            using (System.Drawing.Bitmap b = Checks.Draw(d, d.Pages[int.Parse(args[2])])) b.Save(args[3], System.Drawing.Imaging.ImageFormat.Png);
+                            return 0;
+                        }
+                    case "edit":
+                        return EditChecks.Run(args[1], args.Length > 2 ? int.Parse(args[2]) : 2, args.Length > 3 ? args[3] : null);
+                    case "content":
+                        {
+                            PdfDocument d = PdfDocument.Load(File.ReadAllBytes(args[1]));
+                            using (Stream o = Console.OpenStandardOutput())
+                            {
+                                byte[] b = PageParser.PageContent(d, d.Pages[int.Parse(args[2])]);
+                                o.Write(b, 0, b.Length);
+                            }
+                            return 0;
+                        }
+                    case "align":
+                        {
+                            PdfDocument d = PdfDocument.Load(File.ReadAllBytes(args[1]));
+                            PageModel m = PageParser.Parse(d, d.Pages[args.Length > 2 ? int.Parse(args[2]) : 0]);
+                            foreach (TextLine l in m.Lines) Console.WriteLine("{0,-7}{1}", Alignment.Guess(m, l), l.Text);
+                            return 0;
+                        }
+                    case "bench":
+                        return Bench(args[1], args.Length > 2 ? int.Parse(args[2]) : 3);
+                    case "apply":
+                        return Apply(args);
+                    case "shapes":
+                        return ShapeChecks.Run(args[1], args.Length > 2 ? int.Parse(args[2]) : 2);
+                    case "rewrite":
+                        return Checks.Rewrite(args[1], args.Length > 2 ? int.Parse(args[2]) : 3, true);
+                }
+            }
+            catch (PdfException e)
+            {
+                Console.WriteLine("PDF: " + e.Message);
+                return 3;
+            }
+            Console.Error.WriteLine("Không rõ lệnh: " + cmd);
+            return 2;
+        }
+
+        /// <summary>Glyph origins, one per line, for comparison with other PDF engines.</summary>
+        private static int Glyphs(string[] args)
+        {
+            PdfDocument d = PdfDocument.Load(File.ReadAllBytes(args[1]));
+            StringBuilder sb = new StringBuilder();
+            foreach (PdfPage p in d.Pages)
+            {
+                if (p.Index >= 12) break;
+                foreach (TextOp t in PageParser.Parse(d, p).Texts)
+                {
+                    // PDFium's text API does not look into annotations.
+                    if (t.Hidden || InAnnotation(t.Container)) continue;
+                    for (int i = 0; i < t.Glyphs.Length; i++)
+                    {
+                        Glyph g = t.Glyphs[i];
+                        if (!g.Char.Known || g.Char.Text.Trim().Length == 0) continue;
+                        double x = g.X, y = t.State.Ts;
+                        PointD o = t.State.Font.Vertical
+                            ? t.ToPage.Apply(-g.Char.OriginX * t.State.FontSize, -g.X - g.Char.OriginY * t.State.FontSize)
+                            : t.ToPage.Apply(x, y);
+                        sb.Append(p.Index).Append('\t').Append(o.X.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)).Append('\t')
+                            .Append(o.Y.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)).Append('\t').Append(g.Char.Text).Append('\n');
+                    }
+                }
+            }
+            Console.Write(sb.ToString());
+            return 0;
+        }
+
+        /// <summary>Times opening, parsing and drawing: one line per file, milliseconds.</summary>
+        private static int Bench(string file, int maxPages)
+        {
+            byte[] data = File.ReadAllBytes(file);
+            Stopwatch w = Stopwatch.StartNew();
+            PdfDocument d = PdfDocument.Load(data, Environment.GetEnvironmentVariable("PASSWORD"));
+            long load = w.ElapsedMilliseconds, parse = 0, build = 0, draw = 0, size = 0;
+            for (int i = 0; i < d.Pages.Count && i < maxPages; i++)
+            {
+                w.Restart();
+                PageParser.Parse(d, d.Pages[i]);
+                parse = Math.Max(parse, w.ElapsedMilliseconds);
+                w.Restart();
+                byte[] b = PdfWriter.BuildPage(d, d.Pages[i]);
+                build = Math.Max(build, w.ElapsedMilliseconds);
+                size = Math.Max(size, b.Length);
+                w.Restart();
+                Checks.Draw(d, d.Pages[i]).Dispose();
+                draw = Math.Max(draw, w.ElapsedMilliseconds);
+            }
+            w.Restart();
+            MemoryStream ms = new MemoryStream();
+            PdfWriter.Save(d, ms);
+            Console.WriteLine("bench size {0} pages {1} load {2} parse {3} build {4} page {5} draw {6} save {7} saved {8} {9}", data.Length, d.Pages.Count, load, parse, build, size, draw, w.ElapsedMilliseconds, ms.Length, Path.GetFileName(file));
+            return 0;
+        }
+
+        /// <summary>apply FILE PAGE "text on the line" OUT key=value ...: one edit from the command line.</summary>
+        private static int Apply(string[] args)
+        {
+            PdfDocument d = PdfDocument.Load(File.ReadAllBytes(args[1]));
+            PdfPage p = d.Pages[int.Parse(args[2])];
+            PageModel m = PageParser.Parse(d, p);
+            TextLine l = m.Lines.Find(x => x.Text.Contains(args[3]));
+            LineChange c = new LineChange();
+            PageEditor e = new PageEditor(m, EditChecks.Library, new EmbeddedFonts(d));
+            bool delete = false;
+            for (int i = 5; i < args.Length; i++)
+            {
+                string k = args[i].Split('=')[0], v = args[i].Substring(Math.Min(args[i].Length, k.Length + 1));
+                if (k == "text") c.Text = v;
+                if (k == "rotate") c.Move = c.Move * Matrix.RotateAt(double.Parse(v), l.At(l.End / 2, 0));
+                if (k == "scale") c.Move = c.Move * Matrix.ScaleAt(double.Parse(v), l.Origin);
+                if (k == "move") c.Move = c.Move * Matrix.Translate(double.Parse(v.Split(',')[0]), double.Parse(v.Split(',')[1]));
+                if (k == "color") c.Color = Convert.ToInt32(v, 16);
+                if (k == "alpha") c.Alpha = double.Parse(v);
+                if (k == "font") c.Font = EditChecks.Library.Find(v, false, false);
+                if (k == "front") c.ToFront = true;
+                if (k == "respace") c.Respace = true;
+                if (k == "keep") c.Keep = (Edge)Enum.Parse(typeof(Edge), v);
+                if (k == "like")
+                {
+                    TextLine o = m.Lines.Find(x => x.Text.Contains(v));
+                    c.Own = m.FontOf(o.First);
+                    c.Color = o.Color.Argb & 0xFFFFFF;
+                    c.Move = c.Move * Matrix.ScaleAt(o.Size / l.Size, l.Origin);
+                }
+                if (k == "fit") c.FitWidth = true;
+                if (k == "delete") delete = true;
+            }
+            if (delete) e.DeleteLine(l);
+            else e.ChangeLine(l, c);
+            EditResult r = e.Apply();
+            foreach (string n in r.Notes) Console.WriteLine("note: " + n);
+            Console.WriteLine("found: " + r.FindLine(PageParser.Parse(d, p)));
+            using (FileStream o = File.Create(args[4])) PdfWriter.Save(d, o);
+            return 0;
+        }
+
+        private static bool InAnnotation(Container c)
+        {
+            for (; c != null; c = c.Parent)
+                if (c.Kind == ContainerKind.Annotation) return true;
+            return false;
+        }
+
+        private static int Dump(string[] args)
+        {
+            PdfDocument d = PdfDocument.Load(File.ReadAllBytes(args[1]));
+            int only = args.Length > 2 ? int.Parse(args[2]) : -1;
+            Console.WriteLine("version {0}, {1} pages, repaired={2}", d.Version, d.Pages.Count, d.WasRepaired);
+            foreach (PdfPage p in d.Pages)
+            {
+                if (only >= 0 && p.Index != only) continue;
+                PageModel m = PageParser.Parse(d, p);
+                Console.WriteLine("--- page {0}: {1} text ops, {2} shapes, {3} lines", p.Index + 1, m.Texts.Count, m.Shapes.Count, m.Lines.Count);
+                foreach (TextLine l in m.Lines)
+                    Console.WriteLine("{0} {1,6:0.0}deg {2,5:0.0}pt {3}{4}{5}{6} [{7}] {8}", l.Origin, l.Angle, l.Size, l.Covered ? "C" : "-", l.Invisible ? "I" : "-", l.Hidden ? "H" : "-",
+                        l.Twins.Count > 0 ? "T" : "-", l.Font.Name, l.Text);
+            }
+            return 0;
+        }
+    }
+}

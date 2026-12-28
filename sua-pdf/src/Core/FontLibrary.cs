@@ -1,0 +1,296 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+
+namespace SuaPdf.Core
+{
+    /// <summary>One face of a font installed on this computer.</summary>
+    public sealed class FontFace
+    {
+        public string Path;
+        public int Index;
+        public string Family, FullName, PostScriptName;
+        public bool Bold, Italic, Fixed, Serif;
+        public int Weight;
+        private TrueTypeFont font, map;
+
+        /// <summary>The whole font. Null when the file has become unreadable.</summary>
+        public TrueTypeFont Font
+        {
+            get { return font ?? (font = TrueTypeFont.Parse(File.ReadAllBytes(Path), Index)); }
+        }
+
+        /// <summary>True when the font can show every character. Reads only the character map from disk.</summary>
+        public bool Has(string text)
+        {
+            try
+            {
+                if (map == null) map = font ?? FontLibrary.ReadTables(Path, Index, "cmap");
+            }
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+            if (map == null) return false;
+            bool legacy = LegacyVietnamese.For(PostScriptName ?? Family) != null;
+            for (int i = 0; i < text.Length; i++)
+            {
+                if (char.IsWhiteSpace(text[i])) continue;
+                if (legacy && text[i] > 126) return false;
+                int cp = char.IsSurrogatePair(text, i) ? char.ConvertToUtf32(text, i++) : text[i];
+                if (map.GidFromUnicode(cp) == 0) return false;
+            }
+            return true;
+        }
+
+        public override string ToString() { return FullName ?? Family; }
+    }
+
+    /// <summary>
+    /// Installed TrueType fonts, found by reading the font folders. Used when the font inside the PDF
+    /// has no glyph for a character the user typed.
+    /// </summary>
+    public sealed class FontLibrary
+    {
+        /// <summary>Open replacements and classic PDF names that look the same as a common Windows font.</summary>
+        private static readonly string[][] Aliases =
+        {
+            new[] { "arial", "helvetica", "liberationsans", "nimbussansl", "nimbussans", "arimo", "helveticaneue" },
+            new[] { "timesnewroman", "times", "liberationserif", "nimbusromno9l", "nimbusroman", "tinos", "timesroman" },
+            new[] { "couriernew", "courier", "liberationmono", "nimbusmonol", "nimbusmonops", "cousine" },
+            new[] { "calibri", "carlito" },
+            new[] { "cambria", "caladea" }
+        };
+
+        private static readonly string[] SansFallback = { "Arial", "Liberation Sans", "Segoe UI", "Tahoma", "DejaVu Sans" };
+        private static readonly string[] SerifFallback = { "Times New Roman", "Liberation Serif", "Cambria", "DejaVu Serif" };
+        private static readonly string[] FixedFallback = { "Courier New", "Liberation Mono", "Consolas", "DejaVu Sans Mono" };
+        private static readonly string[] SymbolFallback = { "Segoe UI Symbol", "Segoe UI", "Microsoft YaHei", "Yu Gothic", "MS Gothic", "Malgun Gothic", "SimSun", "DejaVu Sans" };
+
+        private readonly List<FontFace> faces = new List<FontFace>();
+        private readonly Dictionary<string, FontFace> byName = new Dictionary<string, FontFace>(StringComparer.Ordinal);
+        private readonly SortedDictionary<string, List<FontFace>> families = new SortedDictionary<string, List<FontFace>>(StringComparer.CurrentCultureIgnoreCase);
+
+        public static string[] DefaultFolders
+        {
+            get
+            {
+                if (Path.DirectorySeparatorChar == '/') return new[] { "/usr/share/fonts" };
+                return new[]
+                {
+                    Environment.GetFolderPath(Environment.SpecialFolder.Fonts),
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Microsoft\Windows\Fonts")
+                };
+            }
+        }
+
+        public FontLibrary(params string[] folders)
+        {
+            foreach (string dir in folders)
+            {
+                if (!Directory.Exists(dir)) continue;
+                string[] files;
+                try
+                {
+                    files = Directory.GetFiles(dir, "*", Path.DirectorySeparatorChar == '/' ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly);
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    continue;
+                }
+                Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+                foreach (string f in files)
+                {
+                    string ext = Path.GetExtension(f).ToLowerInvariant();
+                    if (ext == ".ttf" || ext == ".ttc") AddFile(f);
+                }
+            }
+        }
+
+        public IEnumerable<string> Families { get { return families.Keys; } }
+
+        private void AddFile(string path)
+        {
+            try
+            {
+                using (FileStream s = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    byte[] head = ReadAt(s, 0, 12);
+                    int count = head == null ? 0 : Math.Min(TrueTypeFont.FaceCount(head), 64);
+                    for (int i = 0; i < count; i++) AddFace(path, i, ReadTables(s, i, "name", "OS/2", "head", "post", "maxp"));
+                }
+            }
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+        }
+
+        private static byte[] ReadAt(Stream s, long pos, int n)
+        {
+            if (n <= 0 || pos < 0 || pos + n > s.Length) return null;
+            byte[] b = new byte[n];
+            s.Position = pos;
+            int got = 0;
+            while (got < n)
+            {
+                int r = s.Read(b, got, n - got);
+                if (r <= 0) return null;
+                got += r;
+            }
+            return b;
+        }
+
+        private static long Be32(byte[] b, int p) { return ((long)b[p] << 24) | ((long)b[p + 1] << 16) | ((long)b[p + 2] << 8) | b[p + 3]; }
+
+        internal static TrueTypeFont ReadTables(string path, int index, params string[] tags)
+        {
+            using (FileStream s = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) return ReadTables(s, index, tags);
+        }
+
+        /// <summary>
+        /// Reads a few small tables instead of the whole file: they are repacked as a tiny font for the
+        /// normal parser. Null when the face has no TrueType outlines.
+        /// </summary>
+        private static TrueTypeFont ReadTables(Stream s, int index, params string[] tags)
+        {
+            byte[] head = ReadAt(s, 0, 12), entry = null;
+            if (head == null) return null;
+            if (TrueTypeFont.FaceCount(head) > 1 && (entry = ReadAt(s, 12 + index * 4, 4)) == null) return null;
+            long off = entry == null ? 0 : Be32(entry, 0);
+            byte[] dir = ReadAt(s, off, 12);
+            if (dir == null) return null;
+            int n = (dir[4] << 8) | dir[5];
+            byte[] rec = ReadAt(s, off + 12, n * 16);
+            if (rec == null) return null;
+            List<KeyValuePair<string, byte[]>> t = new List<KeyValuePair<string, byte[]>>();
+            bool glyf = false;
+            for (int i = 0; i < n; i++)
+            {
+                string tag = PdfLexer.Latin1(rec, i * 16, 4);
+                if (tag == "glyf") glyf = true;
+                if (Array.IndexOf(tags, tag) < 0) continue;
+                byte[] b = ReadAt(s, Be32(rec, i * 16 + 8), (int)Math.Min(Be32(rec, i * 16 + 12), tag == "post" ? 32 : 1 << 22));
+                if (b != null) t.Add(new KeyValuePair<string, byte[]>(tag, b));
+            }
+            return glyf ? TrueTypeFont.Parse(TrueTypeFont.Pack(t), 0) : null;
+        }
+
+        private void AddFace(string path, int index, TrueTypeFont f)
+        {
+            // Fonts whose licence forbids embedding or subsetting must not end up in the document.
+            if (f == null || string.IsNullOrEmpty(f.Family) || (f.EmbeddingFlags & 0x000F) == 2 || (f.EmbeddingFlags & 0x0300) != 0) return;
+
+            FontFace face = new FontFace
+            {
+                Path = path,
+                Index = index,
+                Family = f.Family,
+                FullName = f.FullName,
+                PostScriptName = f.PostScriptName,
+                Bold = f.IsBold || f.Weight >= 600,
+                Italic = f.IsItalic,
+                Weight = f.Weight,
+                Fixed = f.IsFixedPitch,
+                Serif = (f.FamilyClass >> 8) >= 1 && (f.FamilyClass >> 8) <= 7
+            };
+            faces.Add(face);
+            List<FontFace> fam;
+            if (!families.TryGetValue(face.Family, out fam)) families[face.Family] = fam = new List<FontFace>();
+            fam.Add(face);
+            foreach (string name in new[] { f.PostScriptName, f.FullName, f.Family + f.SubFamily })
+            {
+                string k = Key(name);
+                if (k.Length > 0 && !byName.ContainsKey(k)) byName[k] = face;
+            }
+        }
+
+        /// <summary>Folds the many spellings of a font name: "TimesNewRomanPS-BoldMT", "Times New Roman,Bold" ...</summary>
+        internal static string Key(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return "";
+            StringBuilder sb = new StringBuilder();
+            foreach (char c in name)
+                if (char.IsLetterOrDigit(c)) sb.Append(char.ToLowerInvariant(c));
+            string k = sb.ToString();
+            if (k.EndsWith("identityh", StringComparison.Ordinal)) k = k.Substring(0, k.Length - 9);
+            if (k.EndsWith("mt", StringComparison.Ordinal) && k.Length > 4) k = k.Substring(0, k.Length - 2);
+            k = k.Replace("newromanps", "newroman").Replace("couriernewps", "couriernew");
+            if (k.EndsWith("regular", StringComparison.Ordinal) && k.Length > 9) k = k.Substring(0, k.Length - 7);
+            return k;
+        }
+
+        private static string BaseKey(string name)
+        {
+            string k = Key(name);
+            foreach (string w in new[] { "bolditalic", "boldoblique", "semibold", "demibold", "bold", "italic", "oblique", "regular", "roman" })
+                if (k.EndsWith(w, StringComparison.Ordinal) && k.Length > w.Length + 2 && k != "timesnewroman") k = k.Substring(0, k.Length - w.Length);
+            return k;
+        }
+
+        public FontFace Find(string family, bool bold, bool italic)
+        {
+            List<FontFace> list;
+            if (family == null || !families.TryGetValue(family, out list)) return null;
+            FontFace best = null;
+            int bestScore = int.MaxValue;
+            foreach (FontFace f in list)
+            {
+                int score = (f.Italic == italic ? 0 : 1000) + Math.Abs(f.Weight - (bold ? 700 : 400));
+                if (score >= bestScore) continue;
+                best = f;
+                bestScore = score;
+            }
+            return best;
+        }
+
+        /// <summary>The installed font that is, or is drawn to match, the font used in the document; null when there is none.</summary>
+        public FontFace FindSame(PdfFont font)
+        {
+            FontFace f;
+            if (byName.TryGetValue(Key(font.Name), out f)) return f;
+            string b = BaseKey(font.Name);
+            foreach (string[] group in Aliases)
+            {
+                if (Array.IndexOf(group, b) < 0) continue;
+                foreach (string name in group)
+                    foreach (KeyValuePair<string, List<FontFace>> kv in families)
+                        if (Key(kv.Key) == name)
+                        {
+                            f = Find(kv.Key, font.Bold, font.Italic);
+                            if (f != null && f.Italic == font.Italic && f.Bold == font.Bold) return f;
+                        }
+            }
+            return null;
+        }
+
+        /// <summary>Best installed font with a similar look that has every character; null when nothing fits.</summary>
+        public FontFace FindSimilar(PdfFont font, string text)
+        {
+            FontFace same = FindSame(font);
+            if (same != null && same.Has(text)) return same;
+            return FindGeneric(font.Fixed, font.Serif, font.Bold, font.Italic, text);
+        }
+
+        public FontFace FindGeneric(bool fixedPitch, bool serif, bool bold, bool italic, string text)
+        {
+            string[] first = fixedPitch ? FixedFallback : serif ? SerifFallback : SansFallback;
+            foreach (string[] list in new[] { first, SansFallback, SymbolFallback })
+                foreach (string name in list)
+                {
+                    FontFace f = Find(name, bold, italic);
+                    if (f != null && f.Has(text)) return f;
+                }
+            foreach (FontFace f in faces)
+                if (f.Bold == bold && f.Italic == italic && f.Has(text)) return f;
+            foreach (FontFace f in faces)
+                if (f.Has(text)) return f;
+            return null;
+        }
+    }
+}

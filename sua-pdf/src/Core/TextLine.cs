@@ -1,0 +1,378 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
+
+namespace SuaPdf.Core
+{
+    /// <summary>One glyph placed on a line. S values run along the line in page units from its origin.</summary>
+    public struct LineGlyph
+    {
+        public TextOp Op;
+        public int Index;
+
+        /// <summary>Start, visible end, and where the next glyph would naturally begin.</summary>
+        public double S0, S1, Next;
+
+        public FontChar Char { get { return Op.Glyphs[Index].Char; } }
+    }
+
+    /// <summary>The smallest unit the user edits: a character with its accents, a ligature, or a gap read as a space.</summary>
+    public struct Cluster
+    {
+        public string Text;
+
+        /// <summary>Glyphs First .. First+Count-1 of the line; a gap has none.</summary>
+        public int First, Count;
+        public double S0, S1;
+        public bool IsGap { get { return Count == 0; } }
+    }
+
+    /// <summary>Glyphs that read as one straight line of text, at any angle.</summary>
+    public sealed class TextLine
+    {
+        public Container Container;
+        public readonly List<LineGlyph> Glyphs = new List<LineGlyph>();
+        public readonly List<Cluster> Clusters = new List<Cluster>();
+
+        /// <summary>Start of the baseline in page space.</summary>
+        public PointD Origin;
+
+        /// <summary>Unit vector along the text and unit vector perpendicular to it.</summary>
+        public PointD U, N;
+
+        /// <summary>Moves one unit away from the baseline; differs from N for slanted text.</summary>
+        public PointD Up;
+
+        /// <summary>Font height and em width in page units.</summary>
+        public double Size, Em;
+        public double Start, End, Ascent, Descent;
+        public string Text = "";
+        public bool Hidden, Covered, Invisible, Vertical;
+        public int CoveredGlyphs;
+        public int Z;
+
+        /// <summary>The same text drawn again in (nearly) the same place, e.g. fake bold or a shadow.</summary>
+        public readonly List<TextLine> Twins = new List<TextLine>();
+
+        public TextOp First { get { return Glyphs[0].Op; } }
+        public PdfFont Font { get { return First.State.Font; } }
+        public Paint Color { get { return First.State.Tr == 1 || First.State.Tr == 5 ? First.State.Stroke : First.State.Fill; } }
+
+        /// <summary>Degrees, counter-clockwise, in page space.</summary>
+        public double Angle { get { return Math.Atan2(U.Y, U.X) * 180 / Math.PI; } }
+
+        public PointD At(double s, double height) { return Origin + U * s + Up * height; }
+
+        public Quad Box { get { return Slice(Start, End); } }
+
+        public Quad Slice(double s0, double s1)
+        {
+            return new Quad(At(s0, Descent), At(s1, Descent), At(s1, Ascent), At(s0, Ascent));
+        }
+
+        /// <summary>Extent without the spaces at the ends. False when there is nothing but spaces.</summary>
+        public bool Ink(out double from, out double to)
+        {
+            from = double.MaxValue;
+            to = double.MinValue;
+            foreach (Cluster c in Clusters)
+            {
+                if (c.Text == " ") continue;
+                from = Math.Min(from, c.S0);
+                to = Math.Max(to, c.S1);
+            }
+            return to >= from;
+        }
+
+        /// <summary>Position along the line of the caret in front of character <paramref name="index"/> of <see cref="Text"/>.</summary>
+        public double CaretAt(int index)
+        {
+            int pos = 0;
+            foreach (Cluster c in Clusters)
+            {
+                if (index < pos + c.Text.Length) return c.S0 + (c.S1 - c.S0) * (index - pos) / c.Text.Length;
+                pos += c.Text.Length;
+            }
+            return End;
+        }
+
+        public IEnumerable<TextOp> Ops()
+        {
+            HashSet<TextOp> seen = new HashSet<TextOp>();
+            foreach (LineGlyph g in Glyphs)
+                if (seen.Add(g.Op)) yield return g.Op;
+        }
+
+        public override string ToString() { return Text; }
+    }
+
+    internal static class LineBuilder
+    {
+        // All in em. A word gap in badly justified text can approach a full em.
+        private const double MaxGap = 1.0, MaxOverlap = 0.6, SpaceGap = 0.2;
+        private const double MaxBaselineShift = 0.12;
+
+        public static List<TextLine> Build(PageModel m)
+        {
+            List<TextLine> lines = new List<TextLine>();
+            TextLine cur = null;
+            foreach (TextOp t in m.Texts)
+                foreach (TextLine piece in Split(t))
+                {
+                    if (cur != null && CanFollow(cur, piece)) Append(cur, piece);
+                    else lines.Add(cur = piece);
+                }
+            lines = JoinScattered(lines);
+            List<TextLine> result = new List<TextLine>();
+            foreach (TextLine l in lines)
+            {
+                Finish(l);
+                if (l.Text.Trim().Length > 0) result.Add(l);
+            }
+            FindTwins(result);
+            return result;
+        }
+
+        /// <summary>Cuts one operator where its own spacing jumps, e.g. a whole table row in a single TJ.</summary>
+        private static IEnumerable<TextLine> Split(TextOp t)
+        {
+            if (t.Glyphs.Length == 0) yield break;
+            GState s = t.State;
+            Matrix m = t.ToPage;
+            bool vert = s.Font.Vertical;
+            double sign = vert ? Math.Sign(s.FontSize) : Math.Sign(s.FontSize * s.Th);
+            PointD along = vert ? m.ApplyVector(0, -sign) : m.ApplyVector(sign, 0);
+            PointD up = vert ? m.ApplyVector(1, 0) : m.ApplyVector(0, Math.Sign(s.FontSize) * s.Font.UpSign);
+            double k = along.Length;
+            if (sign == 0 || k < 1e-9 || up.Length < 1e-9 || double.IsNaN(k) || double.IsInfinity(k)) yield break;
+
+            PointD u = along * (1 / k), n = new PointD(-u.Y, u.X);
+            if (up.Dot(n) < 0) n = n * -1;
+            double lean = up.Dot(n) / up.Length;
+            if (lean < 0.05) yield break;
+            double size = Math.Abs(s.FontSize) * s.Font.EmScale * up.Length * lean, em = Math.Abs(s.FontSize * (vert ? 1 : s.Th)) * s.Font.EmScale * k;
+
+            int from = 0;
+            for (int i = 1; i <= t.Glyphs.Length; i++)
+            {
+                if (i < t.Glyphs.Length)
+                {
+                    double gap = (t.Glyphs[i].X - t.Glyphs[i - 1].X - t.Glyphs[i - 1].Adv) * sign * k;
+                    if ((gap < MaxGap * em && gap > -MaxOverlap * em) || IsMark(t.Glyphs[i].Char.Text)) continue;
+                }
+                TextLine l = new TextLine
+                {
+                    Container = t.Container,
+                    U = u,
+                    N = n,
+                    Up = up * (1 / (up.Length * lean)),
+                    Size = size,
+                    Em = em,
+                    Vertical = vert,
+                    Origin = (t.Shift(t.Glyphs[from].X) * Matrix.Translate(0, vert ? 0 : s.Ts) * m).Apply(0, 0)
+                };
+                double x0 = t.Glyphs[from].X;
+                for (int g = from; g < i; g++)
+                {
+                    Glyph gl = t.Glyphs[g];
+                    double a = (gl.X - x0) * sign * k;
+                    l.Glyphs.Add(new LineGlyph { Op = t, Index = g, S0 = a, S1 = a + gl.W * sign * k, Next = a + gl.Adv * sign * k });
+                }
+                yield return l;
+                from = i;
+            }
+        }
+
+        private static bool IsMark(string s)
+        {
+            if (s.Length == 0) return false;
+            UnicodeCategory c = CharUnicodeInfo.GetUnicodeCategory(s, 0);
+            return c == UnicodeCategory.NonSpacingMark || c == UnicodeCategory.EnclosingMark;
+        }
+
+        private static bool SameDirection(TextLine a, TextLine b)
+        {
+            return a.Container == b.Container && a.Vertical == b.Vertical && a.U.Dot(b.U) > 0.9998 && a.N.Dot(b.N) > 0.9
+                && b.Size < a.Size * 2.5 && a.Size < b.Size * 2.5;
+        }
+
+        private static double GapBetween(TextLine a, TextLine b)
+        {
+            return (b.Origin - a.Origin).Dot(a.U) - a.Glyphs[a.Glyphs.Count - 1].Next;
+        }
+
+        private static bool CanFollow(TextLine a, TextLine b)
+        {
+            if (!SameDirection(a, b)) return false;
+            if (Math.Abs((b.Origin - a.Origin).Dot(a.N)) > MaxBaselineShift * Math.Min(a.Size, b.Size)) return false;
+            double em = Math.Max(a.Em, b.Em), gap = GapBetween(a, b);
+            if (gap >= MaxGap * em) return false;
+            return gap > -MaxOverlap * em || (IsMark(b.Glyphs[0].Char.Text) && gap > -1.2 * em);
+        }
+
+        private static void Append(TextLine a, TextLine b)
+        {
+            double shift = (b.Origin - a.Origin).Dot(a.U);
+            foreach (LineGlyph g in b.Glyphs)
+            {
+                LineGlyph c = g;
+                c.S0 += shift;
+                c.S1 += shift;
+                c.Next += shift;
+                a.Glyphs.Add(c);
+            }
+        }
+
+        /// <summary>Second pass for files that do not write a line from left to right in one go.</summary>
+        private static List<TextLine> JoinScattered(List<TextLine> lines)
+        {
+            int n = lines.Count;
+            if (n < 2 || n > 6000) return lines;
+            int[] next = new int[n], prev = new int[n];
+            double[] gapTo = new double[n];
+            for (int i = 0; i < n; i++)
+            {
+                next[i] = prev[i] = -1;
+                gapTo[i] = double.MaxValue;
+            }
+            for (int i = 0; i < n; i++)
+            {
+                int best = -1;
+                double bestGap = double.MaxValue;
+                for (int j = 0; j < n; j++)
+                {
+                    if (i == j) continue;
+                    TextLine a = lines[i], b = lines[j];
+                    double dy = (b.Origin - a.Origin).Dot(a.N);
+                    if (dy > a.Size || dy < -a.Size || !CanFollow(a, b)) continue;
+                    double gap = Math.Abs(GapBetween(a, b));
+                    if (gap >= bestGap) continue;
+                    best = j;
+                    bestGap = gap;
+                }
+                if (best < 0 || bestGap >= gapTo[best]) continue;
+                if (prev[best] >= 0) next[prev[best]] = -1;
+                next[i] = best;
+                prev[best] = i;
+                gapTo[best] = bestGap;
+            }
+            bool[] used = new bool[n];
+            List<TextLine> r = new List<TextLine>();
+            for (int pass = 0; pass < 2; pass++)
+                for (int i = 0; i < n; i++)
+                {
+                    // The second pass picks up members of a cycle, which have no head.
+                    if (used[i] || (pass == 0 && prev[i] >= 0)) continue;
+                    TextLine head = lines[i];
+                    used[i] = true;
+                    r.Add(head);
+                    for (int j = next[i]; j >= 0 && !used[j]; j = next[j])
+                    {
+                        used[j] = true;
+                        Append(head, lines[j]);
+                    }
+                }
+            return r;
+        }
+
+        private static void Finish(TextLine l)
+        {
+            double asc = double.MinValue, desc = double.MaxValue;
+            l.Start = double.MaxValue;
+            l.End = double.MinValue;
+            l.Invisible = l.Hidden = true;
+            int visible = 0;
+            foreach (LineGlyph g in l.Glyphs)
+            {
+                TextOp t = g.Op;
+                l.Start = Math.Min(l.Start, g.S0);
+                l.End = Math.Max(l.End, g.S1);
+                l.Z = Math.Max(l.Z, t.Z);
+                if (!t.Hidden) l.Hidden = false;
+                bool shown = t.State.Tr != 3 && t.State.Tr != 7 && t.State.FillAlpha * t.State.GroupAlpha > 0.02 && t.Bounds.Overlaps(t.State.Clip);
+                if (shown) l.Invisible = false;
+                if (l.Vertical)
+                {
+                    RectD b = t.GlyphBox(g.Index).Bounds;
+                    foreach (PointD p in new[] { new PointD(b.X0, b.Y0), new PointD(b.X1, b.Y1) })
+                    {
+                        double h = (p - l.Origin).Dot(l.N);
+                        asc = Math.Max(asc, h);
+                        desc = Math.Min(desc, h);
+                    }
+                }
+                else
+                {
+                    double size = Math.Abs(t.State.FontSize) * Math.Abs(t.ToPage.Det) / Math.Max(1e-9, t.ToPage.ApplyVector(1, 0).Length);
+                    asc = Math.Max(asc, t.State.Font.Ascent * size);
+                    desc = Math.Min(desc, t.State.Font.Descent * size);
+                }
+                if (g.Char.Text == " ") continue;
+                visible++;
+                if (t.Glyphs[g.Index].Covered) l.CoveredGlyphs++;
+            }
+            l.Ascent = asc;
+            l.Descent = desc;
+            l.Covered = l.CoveredGlyphs * 2 > visible;
+            BuildClusters(l);
+        }
+
+        private static void BuildClusters(TextLine l)
+        {
+            // Letter-spaced text has a constant extra gap that must not be read as spaces.
+            List<double> gaps = new List<double>();
+            for (int i = 1; i < l.Glyphs.Count; i++) gaps.Add(l.Glyphs[i].S0 - l.Glyphs[i - 1].Next);
+            gaps.Sort();
+            double usual = gaps.Count >= 4 ? Math.Max(0, gaps[gaps.Count / 2]) : 0;
+            if (usual > 0.6 * l.Em) usual = 0;
+
+            StringBuilder text = new StringBuilder();
+            for (int i = 0; i < l.Glyphs.Count; i++)
+            {
+                LineGlyph g = l.Glyphs[i];
+                string t = g.Char.Text;
+                if (i > 0)
+                {
+                    Cluster p = l.Clusters[l.Clusters.Count - 1];
+                    if (IsMark(t) && !p.IsGap)
+                    {
+                        text.Length -= p.Text.Length;
+                        p.Text = (p.Text + t).Normalize(NormalizationForm.FormC);
+                        p.Count++;
+                        p.S1 = Math.Max(p.S1, g.S1);
+                        l.Clusters[l.Clusters.Count - 1] = p;
+                        text.Append(p.Text);
+                        continue;
+                    }
+                    double end = l.Glyphs[i - 1].Next, gap = g.S0 - end;
+                    if (gap - usual > SpaceGap * Math.Max(l.Em, 1e-9) && t != " " && p.Text != " ")
+                    {
+                        l.Clusters.Add(new Cluster { Text = " ", First = i, Count = 0, S0 = end, S1 = g.S0 });
+                        text.Append(' ');
+                    }
+                }
+                l.Clusters.Add(new Cluster { Text = t, First = i, Count = 1, S0 = g.S0, S1 = g.S1 });
+                text.Append(t);
+            }
+            l.Text = text.ToString();
+        }
+
+        private static void FindTwins(List<TextLine> lines)
+        {
+            Dictionary<string, List<TextLine>> byText = new Dictionary<string, List<TextLine>>(StringComparer.Ordinal);
+            foreach (TextLine l in lines)
+            {
+                List<TextLine> same;
+                if (!byText.TryGetValue(l.Text, out same)) byText[l.Text] = same = new List<TextLine>();
+                foreach (TextLine o in same)
+                {
+                    if (!SameDirection(l, o) || (l.Origin - o.Origin).Length > 0.12 * Math.Min(l.Size, o.Size) || l.Covered != o.Covered) continue;
+                    l.Twins.Add(o);
+                    o.Twins.Add(l);
+                }
+                same.Add(l);
+            }
+        }
+    }
+}

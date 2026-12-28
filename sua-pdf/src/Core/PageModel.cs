@@ -1,0 +1,407 @@
+using System;
+using System.Collections.Generic;
+
+namespace SuaPdf.Core
+{
+    public enum ContainerKind
+    {
+        Page,
+        Form,
+        Annotation
+    }
+
+    /// <summary>One content stream as executed on the page: the page itself, a form XObject or an annotation appearance.</summary>
+    public sealed class Container
+    {
+        public ContainerKind Kind;
+        public Container Parent;
+        public byte[] Data;
+        public PdfDict Resources;
+
+        /// <summary>The form/appearance stream and its object number (0 when it is a direct object).</summary>
+        public PdfStream Stream;
+        public int StreamNum;
+
+        /// <summary>Bytes of the "/Name Do" that invoked a form, inside <see cref="Parent"/>'s data.</summary>
+        public int DoStart, DoEnd;
+        public string DoName;
+
+        /// <summary>Position in /Annots and subtype, for annotation appearances.</summary>
+        public int AnnotIndex = -1;
+        public string AnnotSubtype;
+
+        public int Depth;
+
+        /// <summary>State in the parent at the point of invocation; null for the page itself.</summary>
+        public GState Outer;
+
+        /// <summary>Content space to page space at the start of the stream.</summary>
+        public Matrix StartCtm = Matrix.Identity;
+
+        /// <summary>/BBox in content space. Forms and annotations cannot paint outside it.</summary>
+        public RectD Box;
+        public bool HasBox;
+
+        /// <summary>Damage to repair before anything is appended: q without Q, Q without q, BT without ET.</summary>
+        public int OpenSaves;
+        public readonly List<int[]> StrayRestores = new List<int[]>();
+        public bool EndsInText;
+
+        /// <summary>Offset after the last operator.</summary>
+        public int OpsEnd;
+
+        /// <summary>True when content appended at the end starts from the initial graphics state.</summary>
+        public bool EndsClean;
+
+        /// <summary>Identifies the same container again after the page was edited and parsed anew.</summary>
+        public string Path
+        {
+            get
+            {
+                if (Kind == ContainerKind.Annotation) return "A" + AnnotIndex;
+                return Parent == null ? "P" : Parent.Path + "/" + Order;
+            }
+        }
+
+        /// <summary>Position among the forms invoked by the parent.</summary>
+        public int Order;
+        public int ChildForms;
+    }
+
+    /// <summary>Colour in effect. The operator bytes are remembered so the exact colour can be set again.</summary>
+    public sealed class Paint
+    {
+        public static readonly Paint Black = new Paint { SpaceStart = -1, ColorStart = -1 };
+
+        public double R, G, B;
+        public bool IsPattern;
+
+        /// <summary>Bytes of the colour space operator (-1 when none was used in this container).</summary>
+        public int SpaceStart, SpaceEnd;
+
+        /// <summary>Bytes of the colour operator (-1 when the colour was inherited from outside).</summary>
+        public int ColorStart, ColorEnd;
+
+        public PdfObj Space;
+
+        public Paint AsInherited()
+        {
+            Paint p = (Paint)MemberwiseClone();
+            p.SpaceStart = p.ColorStart = -1;
+            return p;
+        }
+
+        public int Argb
+        {
+            get { return unchecked((int)0xFF000000) | (To8(R) << 16) | (To8(G) << 8) | To8(B); }
+        }
+
+        private static int To8(double v) { return Math.Max(0, Math.Min(255, (int)Math.Round(v * 255))); }
+    }
+
+    /// <summary>ExtGState names applied so far, newest first.</summary>
+    public sealed class GsChain
+    {
+        public readonly string Name;
+        public readonly GsChain Older;
+
+        public GsChain(string name, GsChain older)
+        {
+            Name = name;
+            Older = older;
+        }
+    }
+
+    /// <summary>Clip paths applied so far in one container, newest first.</summary>
+    public sealed class ClipChain
+    {
+        /// <summary>Bytes of the path and its W operator, without the operator that ends the path.</summary>
+        public readonly int Start, End;
+        public readonly Matrix Ctm;
+        public readonly ClipChain Older;
+
+        public ClipChain(int start, int end, Matrix ctm, ClipChain older)
+        {
+            Start = start;
+            End = end;
+            Ctm = ctm;
+            Older = older;
+        }
+    }
+
+    /// <summary>One q ... Q pair; lets an edited text leave a clip that would cut it off.</summary>
+    public sealed class SaveFrame
+    {
+        public SaveFrame Outer;
+
+        /// <summary>State outside the pair, i.e. what Q brings back.</summary>
+        public GState Saved;
+
+        /// <summary>Offset just after the matching Q, or -1 when nothing can be inserted there.</summary>
+        public int End = -1;
+    }
+
+    /// <summary>Graphics and text state. Shared by reference between items until something changes it.</summary>
+    public sealed class GState
+    {
+        public Matrix Ctm = Matrix.Identity;
+        public double Tc, Tw, Th = 1, Tl, Ts;
+        public int Tr;
+        public PdfFont Font;
+        public string FontName;
+        public double FontSize;
+        public Paint Fill = Paint.Black, Stroke = Paint.Black;
+        public double FillAlpha = 1, StrokeAlpha = 1;
+
+        /// <summary>Alpha that the enclosing groups multiply on top.</summary>
+        public double GroupAlpha = 1;
+        public bool Blend, SoftMask;
+        public double LineWidth = 1;
+
+        /// <summary>Bytes of the last J, j, M and d operators in this container, as start/end pairs.</summary>
+        public int CapStart, CapEnd, JoinStart, JoinEnd, MiterStart, MiterEnd, DashStart, DashEnd;
+
+        /// <summary>Bounds of everything that clips, and of only the clip paths of this container.</summary>
+        public RectD Clip = RectD.Infinite, OwnClip = RectD.Infinite;
+        public ClipChain Clips;
+        public GsChain Gs;
+        public bool Captured;
+
+        public GState Clone()
+        {
+            GState g = (GState)MemberwiseClone();
+            g.Captured = false;
+            return g;
+        }
+
+        public bool OpaqueFill { get { return FillAlpha * GroupAlpha > 0.97 && !Blend && !SoftMask; } }
+    }
+
+    public abstract class PageItem
+    {
+        /// <summary>Paint order; higher is on top.</summary>
+        public int Z;
+        public Container Container;
+
+        /// <summary>Bytes of the operator(s), operands included, in Container.Data.</summary>
+        public int Start, End;
+        public GState State;
+        public SaveFrame Frame;
+        public RectD Bounds;
+
+        /// <summary>Belongs to a layer or annotation that is switched off.</summary>
+        public bool Hidden;
+    }
+
+    public enum Follow
+    {
+        /// <summary>The next operator sets its own position; nothing to restore.</summary>
+        None,
+
+        /// <summary>The next operator moves relative to the start of the line.</summary>
+        Line,
+
+        /// <summary>The next text continues where this one ends.</summary>
+        Pen
+    }
+
+    public struct Glyph
+    {
+        public FontChar Char;
+
+        /// <summary>Start along the writing direction, in text space from the operator's matrix.</summary>
+        public double X;
+
+        /// <summary>Visible width, and distance to where the next glyph naturally starts.</summary>
+        public double W, Adv;
+
+        /// <summary>Lies under something opaque painted later.</summary>
+        public bool Covered;
+    }
+
+    /// <summary>One text showing operator (Tj, TJ, ' or ").</summary>
+    public sealed class TextOp : PageItem
+    {
+        public char Kind;
+        public Matrix Tm, Tlm;
+        public Glyph[] Glyphs;
+
+        /// <summary>Total displacement along the writing direction, spacing included.</summary>
+        public double Advance;
+        public Follow Follow;
+
+        /// <summary>Bytes of an enclosing BDC that carries /ActualText (-1 when none).</summary>
+        public int ActualTextStart = -1, ActualTextEnd;
+
+        /// <summary>Operands of the " operator.</summary>
+        public double WordSpace, CharSpace;
+
+        public Matrix ToPage { get { return Tm * State.Ctm; } }
+
+        /// <summary>Text space point for a position along the writing direction.</summary>
+        public Matrix Shift(double x) { return State.Font.Vertical ? Matrix.Translate(0, -x) : Matrix.Translate(x, 0); }
+
+        public Quad GlyphBox(int i)
+        {
+            Glyph g = Glyphs[i];
+            GState s = State;
+            if (s.Font.Vertical)
+            {
+                double cx = -g.Char.OriginX * s.FontSize, half = g.Char.Width * s.FontSize;
+                return Quad.FromRect(new RectD(cx, -g.X - g.W, cx + half, -g.X), ToPage);
+            }
+            double up = s.Font.UpSign * s.FontSize;
+            return Quad.FromRect(new RectD(g.X, s.Ts + s.Font.Descent * up, g.X + g.W, s.Ts + s.Font.Ascent * up), ToPage);
+        }
+
+        public override string ToString()
+        {
+            System.Text.StringBuilder sb = new System.Text.StringBuilder();
+            foreach (Glyph g in Glyphs) sb.Append(g.Char.Text);
+            return sb.ToString();
+        }
+    }
+
+    public enum ShapeKind
+    {
+        Path,
+        Image,
+        Shading,
+
+        /// <summary>A whole form XObject.</summary>
+        Form,
+
+        /// <summary>A whole annotation (stamp, highlight, text box ...).</summary>
+        Annotation
+    }
+
+    /// <summary>Anything painted that is not text: the things that can lie over text.</summary>
+    public sealed class ShapeItem : PageItem
+    {
+        public ShapeKind Kind;
+        public Quad Quad;
+
+        /// <summary>Bounds with the line width but without any clipping; Bounds is the visible part.</summary>
+        public RectD Extent;
+
+        /// <summary>Flattened outline in page space, null when it is just <see cref="Quad"/> or too complex.</summary>
+        public PointD[][] Outline;
+        public bool EvenOdd, Fill, Stroke, HasClip, Opaque;
+
+        /// <summary>Other operators, such as a colour, stand between the path and the operator that paints it.</summary>
+        public bool Mixed;
+
+        /// <summary>Content space the path was built in.</summary>
+        public Matrix PathCtm;
+        public int PixelWidth, PixelHeight;
+
+        /// <summary>Contents, for forms and annotations.</summary>
+        public Container Content;
+
+        public bool Covers(PointD p)
+        {
+            if (!Bounds.Contains(p)) return false;
+            if (Outline == null) return Quad.Contains(p);
+            int wind = 0, cross = 0;
+            foreach (PointD[] s in Outline)
+                for (int i = 0, j = s.Length - 1; i < s.Length; j = i++)
+                {
+                    PointD a = s[j], b = s[i];
+                    if (a.Y <= p.Y == b.Y <= p.Y) continue;
+                    double x = a.X + (p.Y - a.Y) / (b.Y - a.Y) * (b.X - a.X);
+                    if (x <= p.X) continue;
+                    cross++;
+                    wind += b.Y > a.Y ? 1 : -1;
+                }
+            return EvenOdd ? (cross & 1) != 0 : wind != 0;
+        }
+
+        /// <summary>Hit test for picking: outlines are easier to grab than their exact width.</summary>
+        public bool Hit(PointD p, double tolerance)
+        {
+            if (!Bounds.Inflate(tolerance).Contains(p)) return false;
+            if (Fill || Kind != ShapeKind.Path) return Covers(p) || (Bounds.Width < 2 * tolerance || Bounds.Height < 2 * tolerance);
+            if (Outline == null) return true;
+            foreach (PointD[] s in Outline)
+                for (int i = 1; i < s.Length; i++)
+                    if (Distance(p, s[i - 1], s[i]) <= tolerance) return true;
+            return false;
+        }
+
+        private static double Distance(PointD p, PointD a, PointD b)
+        {
+            PointD d = b - a;
+            double len = d.Dot(d), t = len < 1e-12 ? 0 : Math.Max(0, Math.Min(1, (p - a).Dot(d) / len));
+            return (p - (a + d * t)).Length;
+        }
+    }
+
+    /// <summary>A font of the file together with what a resource dictionary needs to name it.</summary>
+    public sealed class DocFont
+    {
+        public PdfFont Font;
+        internal PdfObj Ref;
+    }
+
+    /// <summary>Everything found on one page, in paint order, plus the text lines built from it.</summary>
+    public sealed class PageModel
+    {
+        public PdfDocument Doc;
+        public PdfPage Page;
+        public Container Root;
+        public readonly List<Container> Containers = new List<Container>();
+        public readonly List<TextOp> Texts = new List<TextOp>();
+        public readonly List<ShapeItem> Shapes = new List<ShapeItem>();
+        public List<TextLine> Lines = new List<TextLine>();
+
+        private readonly Dictionary<PdfFont, List<DocFont>> sisters = new Dictionary<PdfFont, List<DocFont>>();
+        private readonly Dictionary<PdfFont, DocFont> docFonts = new Dictionary<PdfFont, DocFont>();
+
+        /// <summary>
+        /// Other fonts of this page with the same typeface. Word, for one, writes plain letters and
+        /// accented ones with two fonts, and every form brings its own subset.
+        /// </summary>
+        internal List<DocFont> Sisters(PdfFont font)
+        {
+            List<DocFont> r;
+            if (sisters.TryGetValue(font, out r)) return r;
+            sisters[font] = r = new List<DocFont>();
+            string key = FontLibrary.Key(font.Name);
+            if (key.Length == 0 || !Replaceable(font)) return r;
+            HashSet<PdfDict> seen = new HashSet<PdfDict> { font.Dict };
+            foreach (Container c in Containers)
+            {
+                PdfDict all = Doc.GetDict(c.Resources, "Font");
+                if (all == null) continue;
+                foreach (KeyValuePair<string, PdfObj> kv in all.Map)
+                {
+                    PdfDict d = Doc.Resolve(kv.Value) as PdfDict;
+                    if (d == null || !seen.Add(d) || FontLibrary.Key(PdfFont.PlainName(Doc.GetName(d, "BaseFont"))) != key) continue;
+                    PdfFont f = Doc.FontFor(d);
+                    if (Replaceable(f)) r.Add(Remember(f, kv.Value));
+                }
+            }
+            return r;
+        }
+
+        /// <summary>The font an operator uses, for use elsewhere.</summary>
+        public DocFont FontOf(TextOp t)
+        {
+            PdfFont f = t.State.Font;
+            DocFont r;
+            if (docFonts.TryGetValue(f, out r)) return r;
+            PdfDict all = t.State.FontName == null ? null : Doc.GetDict(t.Container.Resources, "Font");
+            return Remember(f, (all == null ? null : all[t.State.FontName]) ?? f.Dict);
+        }
+
+        private DocFont Remember(PdfFont f, PdfObj reference)
+        {
+            DocFont r;
+            if (!docFonts.TryGetValue(f, out r)) docFonts[f] = r = new DocFont { Font = f, Ref = reference };
+            return r;
+        }
+
+        /// <summary>Glyphs of this font can be mixed with those of another one at the same font size.</summary>
+        internal static bool Replaceable(PdfFont f) { return !f.Vertical && f.Subtype != "Type3"; }
+    }
+}
