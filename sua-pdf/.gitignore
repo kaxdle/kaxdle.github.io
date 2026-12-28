@@ -4,3 +4,4 @@ dist/
 lib/
 *.user
 out/
+mono_crash.*
