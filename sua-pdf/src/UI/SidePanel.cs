@@ -197,6 +197,7 @@ namespace SuaPdf.UI
         public event Action<FontChoice> FontPicked;
         public event Action<bool> FitChanged;
         private bool filling;
+        private int used;
 
         public SidePanel(ToolTip tip)
         {
@@ -212,11 +213,8 @@ namespace SuaPdf.UI
             about = Say(Theme.Small, Theme.Dim);
             FontBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, DrawMode = DrawMode.OwnerDrawFixed, FlatStyle = FlatStyle.System, Font = Theme.Normal, MaxDropDownItems = 18, ItemHeight = Theme.Px(20), TabStop = false };
             FontBox.DrawItem += DrawFont;
-            FontBox.SelectionChangeCommitted += delegate
-            {
-                FontChoice c = FontBox.SelectedItem as FontChoice;
-                if (!filling && c != null && FontPicked != null) FontPicked(c);
-            };
+            FontBox.SelectionChangeCommitted += delegate { FontChosen(); };
+            FontBox.DropDownClosed += delegate { FontChosen(); };
             Controls.Add(FontBox);
             fontNote = Say(Theme.Small, Theme.Dim);
             BoldButton = Button(Icon.None, "B", "Đậm (Ctrl+B)", "bold");
@@ -292,9 +290,16 @@ namespace SuaPdf.UI
             FontBox.Items.Clear();
             FontBox.Items.AddRange(list.ToArray());
             FontBox.EndUpdate();
-            FontBox.SelectedIndex = list.Count > 0 ? 0 : -1;
+            FontBox.SelectedIndex = used = list.Count > 0 ? 0 : -1;
             filling = false;
             fontNote.Text = note ?? "";
+        }
+
+        private void FontChosen()
+        {
+            if (filling || FontBox.SelectedIndex < 0 || FontBox.SelectedIndex == used) return;
+            used = FontBox.SelectedIndex;
+            if (FontPicked != null) FontPicked((FontChoice)FontBox.SelectedItem);
         }
 
         public void SetFontNote(string note)
@@ -421,8 +426,9 @@ namespace SuaPdf.UI
                 y += Layers.Need + gap;
             }
             if (Has(Parts.Help)) y = PutText(help, x, y, w, true) + gap;
+            // Visible is false for everything until the window is shown, so it cannot tell what still needs hiding.
             foreach (Control c in Controls)
-                if (!rows.Contains(c) && c.Visible) c.Visible = false;
+                if (!rows.Contains(c)) c.Visible = false;
             AutoScrollMinSize = new Size(0, y - AutoScrollPosition.Y + Theme.Px(6));
             ResumeLayout();
         }

@@ -330,7 +330,15 @@ namespace SuaPdf.UI
             e.Handled = e.SuppressKeyPress = true;
         }
 
-        private void Take()
+        /// <summary>Lets the user type a number right away.</summary>
+        public void Start()
+        {
+            box.Focus();
+            box.SelectAll();
+        }
+
+        /// <summary>Uses what has been typed so far, without waiting for Enter.</summary>
+        public void Take()
         {
             double v;
             string s = box.Text.Trim().Replace(',', '.');
@@ -528,6 +536,12 @@ namespace SuaPdf.UI
     {
         public readonly Control Content = new Panel { BackColor = Theme.Panel };
 
+        /// <summary>
+        /// The one that was open before. It is thrown away only now, because messages for it can still be under
+        /// way right after it was closed.
+        /// </summary>
+        private static PopupPanel last;
+
         public PopupPanel()
         {
             AutoSize = false;
@@ -542,7 +556,8 @@ namespace SuaPdf.UI
             ToolStripControlHost host = new ToolStripControlHost(Content) { AutoSize = false, Margin = Padding.Empty, Padding = Padding.Empty, Size = Content.Size };
             Items.Add(host);
             Size = new Size(Content.Width + 2, Content.Height + 2);
-            Closed += delegate { BeginInvoke((Action)Dispose); };
+            if (last != null) last.Dispose();
+            last = this;
             Show(of, at);
         }
     }
@@ -709,7 +724,8 @@ namespace SuaPdf.UI
 
         public Notice()
         {
-            Dock = DockStyle.Top;
+            // At the bottom, so that the page does not move under the mouse when something is said.
+            Dock = DockStyle.Bottom;
             Visible = false;
             close = new FlatButton(Icon.Cross, "", delegate { Clear(); }) { Quiet = true };
             first = new FlatButton(Icon.None, "", delegate { Run(onFirst); });
@@ -782,7 +798,7 @@ namespace SuaPdf.UI
             int s = Theme.Px(20), left = Theme.Px(42), high = Theme.MeasureHeight(message, Font, Math.Max(60, TextRight - left - Theme.Px(6)));
             Icons.Draw(e.Graphics, mood == Mood.Info ? Icon.Info : Icon.Warning, new Rectangle(Theme.Px(13), Theme.Px(8), s, s), ink);
             Theme.Write(e.Graphics, message, Font, new Rectangle(left, (Height - high) / 2, TextRight - left - Theme.Px(6), high), Theme.Text, TextFormatFlags.WordBreak);
-            using (Pen p = new Pen(Color.FromArgb(40, 0, 0, 0))) e.Graphics.DrawLine(p, 0, Height - 1, Width, Height - 1);
+            using (Pen p = new Pen(Color.FromArgb(40, 0, 0, 0))) e.Graphics.DrawLine(p, 0, 0, Width, 0);
         }
 
         protected override void Dispose(bool disposing)

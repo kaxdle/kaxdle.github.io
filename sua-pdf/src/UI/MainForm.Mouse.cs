@@ -13,6 +13,7 @@ namespace SuaPdf.UI
     {
         private const int TurnHandle = 4;
         private Point lastClick = new Point(-99, -99);
+        private ContextMenuStrip menu;
 
         /// <summary>How close to something a click has to be, in points.</summary>
         private double Reach(int page) { return Theme.Px(3) / canvas.PixelsPerPoint(page); }
@@ -116,7 +117,8 @@ namespace SuaPdf.UI
             }
             canvas.Focus();
             bool one = chosen.Count == 1, text = one && chosen[0].Line != null;
-            ContextMenuStrip menu = new ContextMenuStrip { ShowImageMargin = false, Font = Theme.Normal };
+            if (menu != null) menu.Dispose();
+            menu = new ContextMenuStrip { ShowImageMargin = false, Font = Theme.Normal };
             if (text) menu.Items.Add("Sửa chữ", null, delegate { OpenLineBox(); });
             if (text) menu.Items.Add("Sao chép chữ", null, delegate { CopyText(); });
             if (text) menu.Items.Add("Chép định dạng cho dòng khác", null, delegate { Guard(delegate { OnCommand("brush"); }); });
@@ -137,7 +139,6 @@ namespace SuaPdf.UI
                     });
                 });
             }
-            menu.Closed += delegate { BeginInvoke((Action)menu.Dispose); };
             menu.Show(canvas, s.Client);
         }
 
@@ -165,6 +166,13 @@ namespace SuaPdf.UI
                 {
                     drag = Drag.None;
                     return;
+                }
+                if (!wasChosen && chosen.Count == 1)
+                {
+                    // Dragging the words of a stamp means the stamp; to move only the words they are clicked first.
+                    Layer whole = Picking.Whole(model, layers, chosen[0]);
+                    if (whole != chosen[0]) Guard(delegate { Choose(model, whole, -2); });
+                    if (chosen.Count == 0) return;
                 }
                 drag = Drag.Move;
             }
@@ -355,7 +363,9 @@ namespace SuaPdf.UI
                 notice.Tell(Mood.Info, n > 0 ? "Đã xoá " + n + " ký tự." : "Không có chữ nào trong vùng này. Nếu trang là ảnh quét thì dùng “Che vùng”.");
                 return;
             }
-            int color = Around(pressed.Page, r);
+            int page = pressed.Page, color = Around(page, r);
+            if ((ModifierKeys & Keys.Alt) == 0) area = ToPage(page, r = Whole(page, r, color));
+            Writing over = InsteadOf(page, r, color);
             session.Do(m, "Che vùng", delegate(PageEditor e) { e.AddCover(area, color); });
             canvas.Reload();
             Use(Tool.Select);
@@ -367,6 +377,77 @@ namespace SuaPdf.UI
             lastSpot = area.Center;
             layers = Picking.At(m, lastSpot, 0);
             Choose(m, new Layer(top), -2);
+            if (over == null) return;
+            notice.Tell(Mood.Info, "Đã che. Muốn viết chữ khác thế vào chỗ này?", "Viết chữ", delegate
+            {
+                Guard(delegate
+                {
+                    Settle();
+                    Deselect();
+                    model = session.Model(page);
+                    BeginWriting(over);
+                });
+            }, null, null);
+        }
+
+        /// <summary>
+        /// Moves the sides of an area to the next gap where they cut through letters: out when only a little of
+        /// the letters is outside, in when only a little is inside, and not at all for anything larger.
+        /// </summary>
+        private Rectangle Whole(int page, Rectangle r, int paper)
+        {
+            int left = Gap(page, paper, delegate(int i) { return new Rectangle(r.Left - i - 1, r.Top, 1, r.Height); });
+            int right = Gap(page, paper, delegate(int i) { return new Rectangle(r.Right + i, r.Top, 1, r.Height); });
+            int up = Gap(page, paper, delegate(int i) { return new Rectangle(r.Left, r.Top - i - 1, r.Width, 1); });
+            int down = Gap(page, paper, delegate(int i) { return new Rectangle(r.Left, r.Bottom + i, r.Width, 1); });
+            Rectangle n = Rectangle.FromLTRB(r.Left - left, r.Top - up, r.Right + right, r.Bottom + down);
+            return n.Width < 3 || n.Height < 3 ? r : Rectangle.Intersect(n, canvas.ClientRect(page));
+        }
+
+        /// <summary>Pixels from a side to the nearest blank row or column, outwards if possible; 0 when there is none close by.</summary>
+        private int Gap(int page, int paper, Func<int, Rectangle> strip)
+        {
+            int most = Math.Max(3, (int)(5 * canvas.PixelsPerPoint(page)));
+            for (int i = 0; i <= most; i++)
+                if (Blank(page, strip(i), paper)) return i;
+            for (int i = 1; i <= most * 2 / 3; i++)
+                if (Blank(page, strip(-i), paper)) return -i;
+            return 0;
+        }
+
+        private bool Blank(int page, Rectangle strip, int paper)
+        {
+            bool blank = true;
+            Pick(page, strip, delegate(int x, int y, int c) { blank &= Math.Abs(Light(c) - Light(paper)) < 40; });
+            return blank;
+        }
+
+        /// <summary>Text to write in place of what an area shows, as large and as dark as the old one; null when the area is blank.</summary>
+        private Writing InsteadOf(int page, Rectangle r, int paper)
+        {
+            int left = int.MaxValue, right = 0, top = int.MaxValue, bottom = 0;
+            Pick(page, r, delegate(int x, int y, int c)
+            {
+                if (Math.Abs(Light(c) - Light(paper)) < 60) return;
+                left = Math.Min(left, x);
+                right = Math.Max(right, x);
+                top = Math.Min(top, y);
+                bottom = Math.Max(bottom, y);
+            });
+            if (right <= left || bottom - top < 4) return null;
+            double size = Math.Round((bottom - top + 1) / canvas.PixelsPerPoint(page) / 0.93 * 2) / 2;
+            if (size > 60) size = 14;
+            Matrix inv;
+            if (!canvas.ToClient(page).TryInvert(out inv)) return null;
+            FontFace face = session.Fonts.Find("Times New Roman", false, false) ?? session.Fonts.FindGeneric(false, true, false, false, "aệ");
+            return new Writing
+            {
+                Angle = session.Model(page).Page.Rotate,
+                Size = Math.Max(4, size),
+                Color = Written(page, r, paper),
+                Family = face == null ? "" : face.Family,
+                At = inv.Apply(left, bottom + 1 - 0.21 * size * canvas.PixelsPerPoint(page))
+            };
         }
 
         private Quad ToPage(int page, Rectangle r)
@@ -458,18 +539,24 @@ namespace SuaPdf.UI
                 near = d;
                 like = l;
             }
-            writing = new Writing { Angle = model.Page.Rotate, Color = 0 };
+            Writing w = new Writing { Angle = model.Page.Rotate };
             if (like != null)
             {
-                writing.Size = Math.Round(like.Size * 2) / 2;
-                writing.Color = like.Color.Argb & 0xFFFFFF;
-                if (Light(writing.Color) > 200) writing.Color = 0;
+                w.Size = Math.Round(like.Size * 2) / 2;
+                w.Color = like.Color.Argb & 0xFFFFFF;
+                if (Light(w.Color) > 200) w.Color = 0;
             }
             FontFace face = like == null ? session.Fonts.Find("Times New Roman", false, false) ?? session.Fonts.FindGeneric(false, true, false, false, "aệ") : session.Fonts.FindSimilar(like.Font, "aệ");
-            writing.Family = face == null ? "" : face.Family;
+            w.Family = face == null ? "" : face.Family;
+            w.At = s.At + inv.ApplyVector(0, 0.35 * w.Size);
+            BeginWriting(w);
+        }
+
+        private void BeginWriting(Writing w)
+        {
+            writing = w;
             SetFace();
-            writing.At = s.At + inv.ApplyVector(0, 0.35 * writing.Size);
-            lastSpot = writing.At;
+            lastSpot = w.At;
             ShowSelection();
             line.Open("", 0, 0, true);
             PlaceLineBox();
@@ -542,15 +629,8 @@ namespace SuaPdf.UI
                 kind = w.Over != null ? "Viết đè lên ảnh quét" : "Thêm chữ";
                 result = session.Preview(model, delegate(PageEditor e)
                 {
-                    if (w.Over != null)
-                    {
-                        double from, to;
-                        if (!w.Over.Ink(out from, out to)) from = to = w.Over.Start;
-                        double pad = 0.06 * w.Over.Size;
-                        e.ChangeLine(w.Over, new LineChange { Text = w.Text });
-                        e.AddCover(new Quad(w.Over.At(from - pad, w.Over.Descent - pad), w.Over.At(to + pad, w.Over.Descent - pad), w.Over.At(to + pad, w.Over.Ascent + pad), w.Over.At(from - pad, w.Over.Ascent + pad)), w.Paper);
-                    }
-                    e.AddText(w.At, w.Angle, w.Text, w.Face, w.Size, w.Color, w.Alpha, 1.25);
+                    if (w.Over != null) CoverScan(e, w);
+                    if (w.Text.Trim().Length > 0) e.AddText(w.At, w.Angle, w.Text, w.Face, w.Size, w.Color, w.Alpha, 1.25);
                 });
                 Matrix turn = Matrix.RotateAt(w.Angle, w.At);
                 string[] rows = w.Text.Replace("\r", "").Split('\n');
@@ -574,6 +654,16 @@ namespace SuaPdf.UI
                 PlaceLineBox();
             }
             UpdateBar();
+        }
+
+        /// <summary>Takes a scanned line away: the picture of it and the invisible text that goes with it.</summary>
+        private static void CoverScan(PageEditor e, Writing w)
+        {
+            TextLine l = w.Over;
+            double from, to, pad = 0.06 * l.Size;
+            if (!l.Ink(out from, out to)) from = to = l.Start;
+            e.DeleteLine(l);
+            e.AddCover(new Quad(l.At(from - pad, l.Descent - pad), l.At(to + pad, l.Descent - pad), l.At(to + pad, l.Ascent + pad), l.At(from - pad, l.Ascent + pad)), w.Paper);
         }
 
         private void SettleWriting()
@@ -646,7 +736,10 @@ namespace SuaPdf.UI
                 Quad q = hover.Box.Transform(canvas.ToClient(hoverPage));
                 Color c = hover.Covered ? Theme.Under : Theme.Accent;
                 using (Pen p = new Pen(Color.FromArgb(150, c), Theme.Px(1))) g.DrawPolygon(p, new[] { ToF(q.P0), ToF(q.P1), ToF(q.P2), ToF(q.P3) });
-                using (Brush b = new SolidBrush(Color.FromArgb(18, c))) g.FillPolygon(b, new[] { ToF(q.P0), ToF(q.P1), ToF(q.P2), ToF(q.P3) });
+                // Not for backgrounds, or the whole page would change colour whenever the mouse leaves the text.
+                RectangleF seen = RectangleF.Intersect(canvas.Port, ToRect(hover.Box, hoverPage));
+                if (seen.Width * seen.Height < 0.4f * canvas.Port.Width * canvas.Port.Height)
+                    using (Brush b = new SolidBrush(Color.FromArgb(18, c))) g.FillPolygon(b, new[] { ToF(q.P0), ToF(q.P1), ToF(q.P2), ToF(q.P3) });
             }
             if (Page >= 0 && outlines.Count > 0)
             {

@@ -16,7 +16,7 @@ namespace SuaPdf.Core
         public Layer(ShapeItem shape) { Shape = shape; }
 
         public int Z { get { return Line != null ? Line.Z : Shape.Z; } }
-        public Quad Box { get { return Line != null ? Line.Box : Quad.FromRect(Shape.Bounds, Matrix.Identity); } }
+        public Quad Box { get { return Line != null ? Line.Box : Quad.FromRect(Shape.Body, Matrix.Identity); } }
 
         /// <summary>The same thing, although the object may be another one after the page was parsed again.</summary>
         public bool Is(Layer o) { return o != null && Line == o.Line && Shape == o.Shape; }
@@ -37,7 +37,7 @@ namespace SuaPdf.Core
                 r.Add(new Layer(l) { Covered = CoveredAt(l, p) });
             }
             foreach (ShapeItem s in m.Shapes)
-                if (!s.Hidden && s.Hit(p, reach)) r.Add(new Layer(s));
+                if (!s.Hidden && s.Body.Inflate(reach).Contains(p) && s.Hit(p, reach)) r.Add(new Layer(s));
             r.Sort(delegate(Layer a, Layer b) { return b.Z.CompareTo(a.Z); });
             return r;
         }
@@ -57,11 +57,35 @@ namespace SuaPdf.Core
                 if (l.Line != null && l.Line.Invisible) return l;
                 if (l.Shape == null) continue;
                 // A background the size of the page is hardly ever what someone wants to grab.
-                RectD b = l.Shape.Bounds.Intersect(page);
-                if (b.Width * b.Height < 0.8 * page.Width * page.Height) return l;
+                if (Share(l.Shape, page) < 0.8) return Whole(m, layers, l);
                 last = last ?? l;
             }
             return last;
+        }
+
+        /// <summary>
+        /// The stamp, or the small drawing that was put on the page in one piece, that something is part of;
+        /// the thing itself when there is no such group or nothing else in it.
+        /// </summary>
+        public static Layer Whole(PageModel m, List<Layer> layers, Layer part)
+        {
+            Layer best = part;
+            Container inside = part.Line != null ? part.Line.First.Container : part.Shape.Container;
+            foreach (Layer g in layers)
+                if (g.Shape != null && g.Shape.Content != null && Within(inside, g.Shape.Content) && (g.Shape.Kind == ShapeKind.Annotation || Share(g.Shape, m.Page.Box) < 0.3)) best = g;
+            if (best == part) return part;
+            Container group = best.Shape.Content;
+            foreach (ShapeItem s in m.Shapes)
+                if (s != part.Shape && s.Content == null && Within(s.Container, group)) return best;
+            foreach (TextLine l in m.Lines)
+                if (l != part.Line && Within(l.First.Container, group)) return best;
+            return part;
+        }
+
+        private static double Share(ShapeItem s, RectD page)
+        {
+            RectD b = s.Body.Intersect(page);
+            return b.IsEmpty ? 0 : b.Width * b.Height / Math.Max(1, page.Width * page.Height);
         }
 
         /// <summary>What a click on the same spot picks after <paramref name="current"/>; it goes round in circles.</summary>
@@ -121,8 +145,8 @@ namespace SuaPdf.Core
             }
             foreach (ShapeItem s in m.Shapes)
             {
-                if (s.Hidden) continue;
-                Quad q = Quad.FromRect(s.Bounds, Matrix.Identity);
+                if (s.Hidden || s.Body.IsEmpty) continue;
+                Quad q = Quad.FromRect(s.Body, Matrix.Identity);
                 bool all = true;
                 for (int i = 0; i < 4; i++) all &= area.Contains(q[i]);
                 if (all && !Holds(s, m, area)) r.Add(new Layer(s));

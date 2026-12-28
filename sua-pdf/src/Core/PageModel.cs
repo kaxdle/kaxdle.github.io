@@ -42,6 +42,9 @@ namespace SuaPdf.Core
         public RectD Box;
         public bool HasBox;
 
+        /// <summary>What it really paints, in page space. The box is often that of the whole page, as with watermarks.</summary>
+        public RectD Shown = RectD.Empty;
+
         /// <summary>Damage to repair before anything is appended: q without Q, Q without q, BT without ET.</summary>
         public int OpenSaves;
         public readonly List<int[]> StrayRestores = new List<int[]>();
@@ -297,6 +300,9 @@ namespace SuaPdf.Core
 
         /// <summary>Contents, for forms and annotations.</summary>
         public Container Content;
+
+        /// <summary>The part of the page that someone would call this shape; empty when there is nothing to see.</summary>
+        public RectD Body { get { return Kind == ShapeKind.Form ? Content.Shown.Intersect(Bounds) : Bounds; } }
 
         public bool Covers(PointD p)
         {

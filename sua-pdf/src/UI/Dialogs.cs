@@ -5,10 +5,11 @@ using System.Windows.Forms;
 
 namespace SuaPdf.UI
 {
-    /// <summary>A small window with a question. Enter takes the first answer and Esc none.</summary>
+    /// <summary>A small window with a question. Enter takes the marked answer, at first the leftmost one, and Esc none.</summary>
     internal sealed class Ask : Form
     {
-        private int answer = -1;
+        private int answer = -1, marked;
+        private readonly FlatButton[] buttons;
         private readonly TextBox input;
 
         private Ask(string heading, string text, bool password, string[] answers)
@@ -42,6 +43,7 @@ namespace SuaPdf.UI
             }
             y += Theme.Px(10);
             int right = x + w;
+            buttons = new FlatButton[answers.Length];
             for (int i = answers.Length - 1; i >= 0; i--)
             {
                 int n = i;
@@ -51,6 +53,7 @@ namespace SuaPdf.UI
                 b.SetBounds(right, y, bw, Theme.Px(32));
                 right -= Theme.Px(8);
                 Controls.Add(b);
+                buttons[i] = b;
             }
             ClientSize = new Size(w + 2 * x, y + Theme.Px(32) + Theme.Px(18));
         }
@@ -65,7 +68,18 @@ namespace SuaPdf.UI
         {
             if (k == Keys.Enter)
             {
-                Close(0);
+                Close(marked);
+                return true;
+            }
+            bool arrows = input == null;
+            if (k == Keys.Tab || (arrows && k == Keys.Right))
+            {
+                Mark(1);
+                return true;
+            }
+            if (k == (Keys.Shift | Keys.Tab) || (arrows && k == Keys.Left))
+            {
+                Mark(-1);
                 return true;
             }
             if (k == Keys.Escape)
@@ -74,6 +88,16 @@ namespace SuaPdf.UI
                 return true;
             }
             return base.ProcessCmdKey(ref m, k);
+        }
+
+        private void Mark(int by)
+        {
+            marked = (marked + by + buttons.Length) % buttons.Length;
+            for (int i = 0; i < buttons.Length; i++)
+            {
+                buttons[i].Primary = i == marked;
+                buttons[i].Invalidate();
+            }
         }
 
         /// <summary>Index of the answer, or -1 when the window was just closed.</summary>

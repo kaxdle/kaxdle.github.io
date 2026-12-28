@@ -1,0 +1,67 @@
+SuaPDF - sửa chữ trong file PDF
+===============================
+
+Bắt đầu
+-------
+Giải nén cả thư mục rồi chạy SuaPDF.exe. Hai file SuaPDF.exe và pdfium.dll phải nằm cạnh nhau.
+Không cần cài đặt, không cần mạng. Dành cho Windows 10 (kể cả bản cũ, 32 và 64 bit) và Windows 11.
+
+Lần đầu mở, Windows có thể hiện bảng xanh "Windows protected your PC" vì chương trình chưa mua chứng thư số.
+Bấm "More info" rồi "Run anyway". Đây là nhắc nhở cho mọi chương trình ít người dùng, không phải báo có virus.
+
+Sửa chữ
+-------
+- Bấm vào dòng chữ, sửa trong khung nhỏ hiện ra rồi bấm Enter. Esc để bỏ, Tab sang dòng kế tiếp.
+- Xoá hết chữ trong khung là xoá dòng đó.
+- Kéo dòng chữ để di chuyển, kéo góc để đổi cỡ, kéo nút tròn để xoay. Giữ Alt để không hít vào hàng lối.
+- Chữ chéo, chữ xoay sửa y như chữ thường.
+- Kéo chuột trên chỗ trống để chọn nhiều dòng, hoặc giữ Ctrl rồi bấm từng dòng.
+- Bảng bên phải đổi font, cỡ, màu, độ đậm, góc xoay. "Giữ nguyên" chọn mép nào đứng yên khi chữ dài ra.
+  Để ở nút đầu tiên thì chương trình tự nhận ra dòng canh trái, giữa, phải hay đều hai bên.
+
+Lớp phủ và chữ nằm dưới
+-----------------------
+- Bấm vào hình, khung màu, con dấu, watermark để chọn. Kéo đi, làm mờ, đổi màu hoặc bấm Delete để xoá.
+- Bấm thêm lần nữa vào cùng chỗ để chọn thứ nằm bên dưới, hoặc chọn trong danh sách lớp ở bên phải.
+- Nút "Nhìn xuyên" (Ctrl+H) làm mờ mọi lớp phủ. Chữ đang bị che hiện màu cam và sửa được ngay.
+  Sửa xong chữ vẫn nằm dưới lớp phủ. Muốn hiện ra thì bấm "Đưa lên trên".
+- Khi trang khác cũng có thứ giống vậy, chương trình sẽ hỏi có làm y hệt ở mọi trang không.
+
+Dòng bị phần mềm khác làm hỏng
+------------------------------
+- Bị nhảy chỗ hoặc đổi font: bấm vào một dòng còn đúng, bấm "Chép định dạng", rồi bấm vào dòng hỏng.
+  Font, cỡ, màu và vị trí được đưa về cho khớp. Esc để dừng.
+- Khoảng cách chữ lộn xộn: bấm "Dàn lại chữ".
+- Chữ biến mất nhưng vẫn chép ra được: bấm "Vẽ lại ký tự bị mất".
+
+Thêm chữ, che và xoá
+--------------------
+- "Thêm chữ": bấm vào chỗ muốn viết rồi gõ. Enter xuống dòng, Ctrl+Enter để xong.
+- "Che vùng": kéo một khung để che bằng màu nền xung quanh. Thứ bên dưới vẫn còn trong file.
+- "Xoá chữ trong vùng": kéo một khung để xoá hẳn chữ nằm trong đó.
+
+Trang quét (ảnh chụp)
+---------------------
+- Trang đã nhận dạng chữ: bấm vào chữ rồi sửa. Chỗ cũ được che bằng màu giấy và chữ mới viết đè lên.
+- Trang chỉ có ảnh: chọn "Che vùng", kéo quanh chữ cũ, rồi bấm "Viết chữ". Giữ Alt để che đúng khung vừa kéo.
+
+Lưu
+---
+Lần đầu lưu, chương trình hỏi ghi đè hay lưu thành file mới. File mới được đọc kiểm tra lại trước khi thay file cũ.
+
+Phím tắt
+--------
+Ctrl+O mở            Ctrl+S lưu            Ctrl+Shift+S lưu thành file khác
+Ctrl+Z hoàn tác      Ctrl+Y làm lại        Delete xoá
+Ctrl+B đậm           Ctrl+I nghiêng        Ctrl+H nhìn xuyên
+Ctrl+A chọn mọi dòng trong trang           Ctrl+C chép chữ
+Mũi tên nhích 1 pt, kèm Shift nhích 10 pt  Alt+mũi tên nhích khi đang gõ
+Ctrl+lăn chuột phóng to, thu nhỏ           Ctrl+0 về 100%, Ctrl+1 vừa chiều ngang
+
+Giới hạn
+--------
+- Font trong file PDF thường chỉ chứa những chữ đã dùng. Gõ chữ chưa có thì chương trình tìm đúng font đó trên máy,
+  nếu máy không có thì mượn font có bề rộng chữ gần nhất và báo cho bạn biết.
+- Đoạn văn trong file PDF là nhiều dòng riêng nên phải sửa từng dòng, chữ không tự tràn xuống dòng sau.
+- Chưa hỗ trợ gõ chữ Ả Rập, Thái, Ấn Độ và các chữ cần ghép nét.
+- File có chữ ký số vẫn sửa được nhưng chữ ký sẽ không còn hợp lệ.

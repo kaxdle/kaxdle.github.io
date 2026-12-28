@@ -144,6 +144,7 @@ namespace SuaPdf.UI
             popup.Content.Controls.Add(box);
             popup.Content.Size = new Size(Theme.Px(146), Theme.Px(46));
             popup.Open(bar, new Point(pageLabel.Bounds.X, pageLabel.Bounds.Bottom));
+            box.Start();
         }
 
         // ---------------------------------------------------------------- files
@@ -339,6 +340,7 @@ namespace SuaPdf.UI
 
         private bool OnKey(Keys k)
         {
+            if (side.FontBox.DroppedDown) return false;
             switch (k)
             {
                 case Keys.Control | Keys.O:

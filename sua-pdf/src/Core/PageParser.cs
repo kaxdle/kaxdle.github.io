@@ -32,9 +32,18 @@ namespace SuaPdf.Core
         {
             PageParser p = new PageParser(doc, page);
             p.RunPage();
+            foreach (TextOp t in p.model.Texts) Show(t, t.Bounds);
+            foreach (ShapeItem s in p.model.Shapes)
+                if (s.Content == null) Show(s, s.Bounds);
             Coverage.Mark(p.model);
             p.model.Lines = LineBuilder.Build(p.model);
             return p.model;
+        }
+
+        private static void Show(PageItem it, RectD b)
+        {
+            if (it.Hidden || b.IsEmpty) return;
+            for (Container c = it.Container; c.Parent != null; c = c.Parent) c.Shown.Add(b);
         }
 
         /// <summary>All content streams of a page joined the way a viewer sees them.</summary>

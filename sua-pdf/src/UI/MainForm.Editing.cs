@@ -126,6 +126,8 @@ namespace SuaPdf.UI
                 {
                     if (writing != null) Rewrite(delegate { writing.Color = c; });
                     else Alter("Đổi màu", delegate(LineChange x) { x.Color = c; });
+                    // Settling an earlier change shows the old values in the panel again.
+                    side.Ink.Value = c;
                 });
             };
             side.Alpha.Sliding += delegate(int v)
@@ -134,6 +136,7 @@ namespace SuaPdf.UI
                 {
                     if (writing != null) Rewrite(delegate { writing.Alpha = v / 100.0; });
                     else Alter("Đổi độ đậm", delegate(LineChange x) { x.Alpha = v / 100.0; });
+                    side.SetAlpha(v / 100.0);
                 });
             };
             side.Keep.Picked += delegate(int i)
@@ -578,6 +581,9 @@ namespace SuaPdf.UI
         {
             if (session == null) return;
             calm.Stop();
+            // A number that was typed but not confirmed belongs to the selection, not to what comes next.
+            side.SizeBox.Take();
+            side.AngleBox.Take();
             if (stale) PreviewNow();
             if (writing != null)
             {
@@ -732,7 +738,17 @@ namespace SuaPdf.UI
                     TellLocked();
                     return;
                 }
-                writing = null;
+                if (writing != null)
+                {
+                    // On a scan the words are part of the picture.
+                    Writing w = writing;
+                    session.Drop();
+                    session.Do(model, "Xoá chữ trên ảnh quét", delegate(PageEditor e) { CoverScan(e, w); });
+                    Deselect();
+                    SetHover(null, -1);
+                    canvas.Reload();
+                    return;
+                }
                 Settle();
                 if (chosen.Count == 0) return;
                 List<Layer> gone = chosen;
@@ -962,7 +978,12 @@ namespace SuaPdf.UI
         private void SetSize(double v)
         {
             if (writing != null) Rewrite(delegate { writing.Size = v; });
-            else if (chosen.Count == 1 && chosen[0].Line != null) Alter("Đổi cỡ chữ", delegate(LineChange c) { c.Scale = v / chosen[0].Line.Size; });
+            else if (chosen.Count == 1 && chosen[0].Line != null)
+            {
+                bool other = kind.Length > 0 && kind != "Đổi cỡ chữ";
+                Alter("Đổi cỡ chữ", delegate(LineChange c) { c.Scale = v / chosen[0].Line.Size; });
+                if (other) side.SizeBox.Value = v;
+            }
         }
 
         private void SetAngle(double v)
@@ -973,7 +994,11 @@ namespace SuaPdf.UI
                 return;
             }
             if (chosen.Count != 1) return;
-            if (kind.Length > 0 && kind != "Xoay") Settle();
+            if (kind.Length > 0 && kind != "Xoay")
+            {
+                Settle();
+                side.AngleBox.Value = v;
+            }
             if (chosen.Count != 1) return;
             double was = ShownAngle(chosen[0]);
             PointD c = chosen[0].Box.Center;
@@ -1043,7 +1068,10 @@ namespace SuaPdf.UI
             side.AngleBox.Value = 0;
             bool path = s.Kind == ShapeKind.Path;
             if (path) side.Ink.Value = (s.Fill ? s.State.Fill : s.State.Stroke).Argb & 0xFFFFFF;
-            side.Show(LayerList.NameOf(l), Math.Round(s.Bounds.Width) + " × " + Math.Round(s.Bounds.Height) + " pt. Xoá hoặc kéo ra chỗ khác để lộ chữ bên dưới.",
+            RectD page = model.Page.Box;
+            bool scan = s.Kind == ShapeKind.Image && s.Body.Width * s.Body.Height > 0.7 * page.Width * page.Height && !model.Lines.Exists(delegate(TextLine x) { return !x.Hidden; });
+            side.Show(LayerList.NameOf(l), scan ? "Cả trang này là một tấm ảnh nên không có chữ để sửa trực tiếp. Dùng “Che vùng” quanh chữ cũ, rồi bấm “Viết chữ”."
+                : Math.Round(s.Body.Width) + " × " + Math.Round(s.Body.Height) + " pt. Xoá hoặc kéo ra chỗ khác để lộ chữ bên dưới.",
                 common | (path ? SidePanel.Parts.Color : 0) | (s.Kind == ShapeKind.Annotation ? 0 : SidePanel.Parts.Alpha | SidePanel.Parts.Angle));
         }
 
