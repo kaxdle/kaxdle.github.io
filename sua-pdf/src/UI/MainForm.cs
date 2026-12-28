@@ -137,7 +137,7 @@ namespace SuaPdf.UI
         private void GoToPage()
         {
             PopupPanel popup = new PopupPanel();
-            NumberBox box = new NumberBox(1, session.PageCount, 1, "/ " + session.PageCount) { Value = canvas.Current + 1 };
+            NumberBox box = new NumberBox("Trang", 1, session.PageCount, 1, "/ " + session.PageCount) { Value = canvas.Current + 1 };
             box.SetBounds(Theme.Px(8), Theme.Px(8), Theme.Px(130), Theme.Px(30));
             box.Changed += delegate(double v) { canvas.ShowPage((int)Math.Round(v) - 1); };
             box.Done += delegate { popup.Close(); };

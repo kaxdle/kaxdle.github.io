@@ -69,7 +69,11 @@ namespace SuaPdf.UI
         private int Row { get { return Theme.Px(30); } }
         public int Need { get { return layers.Count * Row; } }
 
-        public LayerList() { Cursor = Cursors.Hand; }
+        public LayerList()
+        {
+            Text = "Các lớp";
+            Cursor = Cursors.Hand;
+        }
 
         public void Fill(List<Layer> list, Layer chosen)
         {
@@ -211,7 +215,7 @@ namespace SuaPdf.UI
 
             title = Say(Theme.Bold, Theme.Text);
             about = Say(Theme.Small, Theme.Dim);
-            FontBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, DrawMode = DrawMode.OwnerDrawFixed, FlatStyle = FlatStyle.System, Font = Theme.Normal, MaxDropDownItems = 18, ItemHeight = Theme.Px(20), TabStop = false };
+            FontBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, DrawMode = DrawMode.OwnerDrawFixed, FlatStyle = FlatStyle.System, Font = Theme.Normal, MaxDropDownItems = 18, ItemHeight = Theme.Px(20), TabStop = false, AccessibleName = "Font" };
             FontBox.DrawItem += DrawFont;
             FontBox.SelectionChangeCommitted += delegate { FontChosen(); };
             FontBox.DropDownClosed += delegate { FontChosen(); };
@@ -221,13 +225,13 @@ namespace SuaPdf.UI
             BoldButton.Font = Theme.Bold;
             ItalicButton = Button(Icon.None, "I", "Nghiêng (Ctrl+I)", "italic");
             ItalicButton.Font = new Font("Times New Roman", 10.5f, FontStyle.Italic | FontStyle.Bold);
-            SizeBox = new NumberBox(0.5, 2000, 0.5, "pt");
+            SizeBox = new NumberBox("Cỡ chữ", 0.5, 2000, 0.5, "pt");
             tip.SetToolTip(SizeBox, "Cỡ chữ");
             Ink = new Swatch();
             tip.SetToolTip(Ink, "Màu");
             keepLabel = Say(Theme.Small, Theme.Dim);
             keepLabel.Text = "Khi chữ dài hoặc ngắn đi, giữ nguyên:";
-            Keep = new Segments(tip, new[] { Icon.KeepAuto, Icon.KeepStart, Icon.KeepCenter, Icon.KeepEnd, Icon.KeepBoth },
+            Keep = new Segments("Giữ nguyên", tip, new[] { Icon.KeepAuto, Icon.KeepStart, Icon.KeepCenter, Icon.KeepEnd, Icon.KeepBoth },
                 new[] { "Tự nhận biết theo các dòng xung quanh", "Mép trái", "Chính giữa", "Mép phải", "Cả hai mép (căn đều)" });
             FitWidth = new Tick("Co chữ cho vừa chỗ cũ", delegate(bool on) { if (FitChanged != null) FitChanged(on); });
             tip.SetToolTip(FitWidth, "Chữ mới dài hơn thì được ép hẹp lại để không lấn sang bên cạnh");
@@ -235,11 +239,11 @@ namespace SuaPdf.UI
             alphaLabel.Text = "Độ đậm";
             alphaValue = Say(Theme.Small, Theme.Dim);
             alphaValue.TextAlign = ContentAlignment.MiddleRight;
-            Alpha = new Slider();
+            Alpha = new Slider("Độ đậm");
             Alpha.Sliding += delegate(int v) { alphaValue.Text = v + "%"; };
             angleLabel = Say(Theme.Small, Theme.Dim);
             angleLabel.Text = "Góc xoay";
-            AngleBox = new NumberBox(-360, 360, 1, "°");
+            AngleBox = new NumberBox("Góc xoay", -360, 360, 1, "°");
             Respace = Button(Icon.Space, "Dàn lại chữ", "Trả khoảng cách giữa các chữ về tự nhiên, cho dòng bị phần mềm khác làm xô lệch", "respace");
             Front = Button(Icon.Front, "Đưa lên trên", "Đưa ra khỏi lớp phủ, lên trên mọi thứ khác", "front");
             Brush = Button(Icon.Brush, "Chép định dạng", "Lấy font, cỡ, màu và lề của dòng này áp cho các dòng khác", "brush");

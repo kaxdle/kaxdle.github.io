@@ -1,13 +1,15 @@
-# Drives the program with mouse and keyboard on a real Windows desktop and takes pictures of it.
-# usage: powershell -File ui.ps1 -Exe dist\SuaPDF.exe -Samples tests\samples -Out DIR
-param([string]$Exe, [string]$Samples, [string]$Out)
+﻿# Drives the program with mouse and keyboard on a real Windows desktop and takes pictures of it.
+# usage: powershell -File ui.ps1 -Exe SuaPDF.exe -Samples tests\samples -Out DIR -Tests Tests.exe
+param([string]$Exe, [string]$Samples, [string]$Out, [string]$Tests)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type -ReferencedAssemblies System.Drawing, System.Windows.Forms -TypeDefinition @'
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 
 public static class Ui
@@ -24,10 +26,95 @@ public static class Ui
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint flags);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplaySettings(string device, int mode, byte[] d);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int ChangeDisplaySettings(byte[] d, int flags);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
     [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint n, INPUT[] i, int size);
 
+    delegate bool Visit(IntPtr h, IntPtr x);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr h, Visit v, IntPtr x);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Visit v, IntPtr x);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint process);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+
     public static IntPtr Window;
+
+    static string TextOf(IntPtr h)
+    {
+        StringBuilder s = new StringBuilder(500);
+        GetWindowText(h, s, s.Capacity);
+        return s.ToString();
+    }
+
+    /// <summary>Every visible part of every window of the program, with its place inside the main window.</summary>
+    static List<KeyValuePair<string, Rectangle>> Parts()
+    {
+        List<KeyValuePair<string, Rectangle>> all = new List<KeyValuePair<string, Rectangle>>();
+        uint own;
+        GetWindowThreadProcessId(Window, out own);
+        Point o = At(0, 0);
+        Visit add = delegate(IntPtr h, IntPtr x)
+        {
+            RECT a;
+            if (!IsWindowVisible(h)) return true;
+            GetWindowRect(h, out a);
+            all.Add(new KeyValuePair<string, Rectangle>(TextOf(h), new Rectangle(a.L - o.X, a.T - o.Y, a.R - a.L, a.B - a.T)));
+            return true;
+        };
+        EnumWindows(delegate(IntPtr h, IntPtr x)
+        {
+            uint p;
+            GetWindowThreadProcessId(h, out p);
+            if (p == own && IsWindowVisible(h))
+            {
+                add(h, x);
+                EnumChildWindows(h, add, IntPtr.Zero);
+            }
+            return true;
+        }, IntPtr.Zero);
+        return all;
+    }
+
+    public static string[] List()
+    {
+        List<string> l = new List<string>();
+        foreach (KeyValuePair<string, Rectangle> p in Parts()) l.Add(p.Value.X + "," + p.Value.Y + " " + p.Value.Width + "x" + p.Value.Height + " " + p.Key);
+        return l.ToArray();
+    }
+
+    /// <summary>Presses the button with these words on it.</summary>
+    public static void Button(string text) { Button(text, -1, -1); }
+
+    /// <summary>Clicks at a place inside the part with this name.</summary>
+    public static void Button(string text, int x, int y)
+    {
+        foreach (KeyValuePair<string, Rectangle> p in Parts())
+        {
+            if (p.Key != text) continue;
+            Click(p.Value.X + (x < 0 ? p.Value.Width / 2 : x), p.Value.Y + (y < 0 ? p.Value.Height / 2 : y));
+            return;
+        }
+        throw new Exception("There is no button '" + text + "' now. There are: " + string.Join(" | ", List()));
+    }
+
+    /// <summary>The screens of test machines are small at first.</summary>
+    public static string Screen(int w, int h)
+    {
+        SetProcessDPIAware();
+        // DEVMODEW: size at 68, fields at 72, width at 172, height at 176.
+        byte[] d = new byte[220];
+        BitConverter.GetBytes((ushort)220).CopyTo(d, 68);
+        EnumDisplaySettings(null, -1, d);
+        string was = BitConverter.ToInt32(d, 172) + "x" + BitConverter.ToInt32(d, 176);
+        BitConverter.GetBytes(0x180000).CopyTo(d, 72);
+        BitConverter.GetBytes(w).CopyTo(d, 172);
+        BitConverter.GetBytes(h).CopyTo(d, 176);
+        int r = ChangeDisplaySettings(d, 0);
+        return "screen was " + was + ", asked for " + w + "x" + h + ", result " + r;
+    }
 
     public static string Arrange(IntPtr h, int w, int hh)
     {
@@ -140,98 +227,133 @@ public static class Ui
 }
 '@
 New-Item -ItemType Directory -Force $Out | Out-Null
-$CTRL = 0x11; $ENTER = 0x0D; $ESC = 0x1B; $END = 0x23; $script:n = 0; $script:p = $null
+$CTRL = 0x11; $SHIFT = 0x10; $ALT = 0x12; $ENTER = 0x0D; $ESC = 0x1B; $END = 0x23; $RIGHT = 0x27; $TAB = 0x09
+$script:n = 0; $script:p = $null; $script:file = ''; $script:failed = 0
 
 function Start-App([string]$sample, [string]$as) {
-    $file = ''
-    if ($sample) { $file = Join-Path $Out $as; Copy-Item (Join-Path $Samples $sample) $file -Force }
-    $script:clock = [Diagnostics.Stopwatch]::StartNew()
-    $script:p = if ($file) { Start-Process $Exe -ArgumentList "`"$file`"" -PassThru } else { Start-Process $Exe -PassThru }
-    for ($i = 0; $i -lt 100 -and $p.MainWindowHandle -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 100; $p.Refresh() }
+    $script:file = ''
+    if ($sample) { $script:file = Join-Path (Resolve-Path $Out).Path $as; Copy-Item (Join-Path $Samples $sample) $script:file -Force }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $script:p = if ($script:file) { Start-Process $Exe -ArgumentList "`"$($script:file)`"" -PassThru } else { Start-Process $Exe -PassThru }
+    for ($i = 0; $i -lt 150 -and $p.MainWindowHandle -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 100; $p.Refresh() }
     $ready = $clock.ElapsedMilliseconds
-    Start-Sleep -Milliseconds 900
+    Start-Sleep -Milliseconds 1200
     $size = [Ui]::Arrange($p.MainWindowHandle, 1232, 783)
     $p.Refresh()
-    Write-Host ("{0}: window after {1} ms, client {2}, title '{3}', {4:N0} MB" -f $as, $ready, $size, $p.MainWindowTitle, ($p.WorkingSet64 / 1MB))
+    "{0}: window after {1} ms, client {2}, title '{3}', {4:N0} MB" -f $as, $ready, $size, $p.MainWindowTitle, ($p.WorkingSet64 / 1MB)
 }
 function Shot([string]$name) {
     $script:n++
-    [Ui]::Shot((Join-Path $Out ('{0:00}-{1}.png' -f $script:n, $name)))
+    [Ui]::Shot((Join-Path (Resolve-Path $Out).Path ('{0:00}-{1}.png' -f $script:n, $name)))
+}
+function Save-App {
+    [Ui]::Press($CTRL, 0x53)
+    [Ui]::Button('Ghi đè')
+    Start-Sleep -Milliseconds 700
 }
 function Stop-App {
     if ($p.HasExited) { throw "The program ended by itself with code $($p.ExitCode)" }
     [Ui]::Close()
     if (-not $p.WaitForExit(1500)) {
-        # Unsaved work: the question has the answers save, do not save, cancel.
         Shot 'close-question'
-        [Ui]::Press(0x27); [Ui]::Press($ENTER)
+        [Ui]::Button('Không lưu')
         if (-not $p.WaitForExit(4000)) { Shot 'does-not-close'; $p.Kill(); throw 'The program does not close' }
     }
-    Write-Host "ended with code $($p.ExitCode)"
+    "ended with code $($p.ExitCode)"
+}
+# Looks for text in the saved file.
+function Expect([string]$text) {
+    $dump = & $Tests dump $script:file
+    if ($dump -match [regex]::Escape($text)) { "  found in the saved file: $text" }
+    else { $script:failed++; "  NOT FOUND in the saved file: $text"; $dump | Select-Object -First 60 }
+}
+function Try-Part([string]$name, [scriptblock]$what) {
+    "---- $name"
+    try { & $what }
+    catch {
+        $script:failed++
+        "FAILED: $_"
+        Shot "failed-$name"
+        [Ui]::List() | Select-Object -First 60
+        if ($p -and -not $p.HasExited) { $p.Kill() }
+    }
 }
 
-Start-App '' 'welcome'
-Shot 'welcome'
-Stop-App
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+[Ui]::Screen(1600, 1000)
 
-Start-App 'hop-dong.pdf' 'sua-chu.pdf'
-Shot 'open'
-[Ui]::Click(320, 512)
-[Ui]::Press($END)
-[Ui]::Type(' và bà Trần Thị Bưởi, số 5 ngõ Hoàng Quốc Việt')
-Shot 'typed'
-[Ui]::Press($ENTER)
-[Ui]::Click(780, 676)
-[Ui]::Press($CTRL, 0x41)
-[Ui]::Type('12.345.600')
-[Ui]::Press($ENTER)
-Shot 'amount'
-[Ui]::Press($CTRL, 0x53)
-Shot 'overwrite-question'
-[Ui]::Press($ENTER)
-Start-Sleep -Milliseconds 700
-Shot 'saved'
-Stop-App
-
-Start-App 'duoi-overlay.pdf' 'duoi-lop-phu.pdf'
-[Ui]::Click(250, 380)
-Shot 'overlay-picked'
-[Ui]::Click(250, 380)
-[Ui]::Press($CTRL, 0x41)
-[Ui]::Type('Đã sửa chữ dưới tấm ảnh')
-Shot 'below-overlay'
-[Ui]::Press($ENTER)
-[Ui]::Click(220, 655)
-[Ui]::Click(1010, 130)
-Shot 'colours'
-[Ui]::Click(1010, 200)
-[Ui]::Click(1060, 202)
-[Ui]::Press($CTRL, 0x41)
-[Ui]::Type('20')
-[Ui]::Press($ENTER)
-Shot 'coloured-and-turned'
-[Ui]::Press($CTRL, 0x53)
-[Ui]::Press($ENTER)
-Start-Sleep -Milliseconds 700
-Stop-App
-
-Start-App 'chu-cheo.pdf' 'chu-cheo.pdf'
-[Ui]::Click(755, 340)
-[Ui]::Press($CTRL, 0x41)
-[Ui]::Type('Chữ chéo đã sửa')
-Shot 'diagonal'
-[Ui]::Press($ENTER)
-[Ui]::Click(1000, 98)
-[Ui]::Press($CTRL, 0x53)
-[Ui]::Press($ENTER)
-Start-Sleep -Milliseconds 700
-Stop-App
-
-Start-App 'hop-dong-hong.pdf' 'chep-dinh-dang.pdf'
-[Ui]::Click(343, 543)
-[Ui]::Click(1017, 347)
-[Ui]::Click(283, 578)
-Shot 'format-copied'
-[Ui]::Press($ESC)
-Stop-App
-Write-Host 'All steps done'
+Try-Part 'welcome' {
+    Start-App '' 'welcome'
+    Shot 'welcome'
+    [Ui]::List()
+    Stop-App
+}
+Try-Part 'contract' {
+    Start-App 'hop-dong.pdf' 'sua-chu.pdf'
+    Shot 'open'
+    [Ui]::Click(320, 512)
+    [Ui]::List()
+    [Ui]::Press($END)
+    [Ui]::Type(' và bà Trần Thị Bưởi, số 5 ngõ Hoàng Quốc Việt')
+    Shot 'typed'
+    [Ui]::Press($ENTER)
+    [Ui]::Click(780, 676)
+    [Ui]::Press($CTRL, 0x41)
+    [Ui]::Type('12.345.600')
+    [Ui]::Press($ENTER)
+    Shot 'amount'
+    [Ui]::Press($CTRL, 0x53)
+    Shot 'overwrite-question'
+    [Ui]::Button('Ghi đè')
+    Start-Sleep -Milliseconds 700
+    Shot 'saved'
+    Stop-App
+    Expect 'và bà Trần Thị Bưởi, số 5 ngõ Hoàng Quốc Việt'
+    Expect '12.345.600'
+}
+Try-Part 'below overlay' {
+    Start-App 'duoi-overlay.pdf' 'duoi-lop-phu.pdf'
+    [Ui]::Click(250, 380)
+    Shot 'overlay-picked'
+    [Ui]::Click(250, 380)
+    [Ui]::Press($CTRL, 0x41)
+    [Ui]::Type('Đã sửa chữ dưới tấm ảnh')
+    Shot 'below-overlay'
+    [Ui]::Press($ENTER)
+    [Ui]::Click(220, 655)
+    [Ui]::Button('Màu')
+    Shot 'colours'
+    [Ui]::Button('Bảng màu', 40, 60)
+    [Ui]::Button('Góc xoay', 30, 15)
+    [Ui]::Press($CTRL, 0x41)
+    [Ui]::Type('20')
+    [Ui]::Press($ENTER)
+    Shot 'coloured-and-turned'
+    Save-App
+    Stop-App
+    Expect 'Đã sửa chữ dưới tấm ảnh'
+}
+Try-Part 'diagonal' {
+    Start-App 'chu-cheo.pdf' 'chu-cheo.pdf'
+    Shot 'diagonal-before'
+    [Ui]::Click(755, 340)
+    [Ui]::Press($CTRL, 0x41)
+    [Ui]::Type('Chữ chéo đã sửa')
+    Shot 'diagonal'
+    [Ui]::Press($ENTER)
+    Save-App
+    Stop-App
+    Expect 'Chữ chéo đã sửa'
+}
+Try-Part 'copy format' {
+    Start-App 'hop-dong-hong.pdf' 'chep-dinh-dang.pdf'
+    [Ui]::Click(343, 543)
+    [Ui]::Button('Chép định dạng')
+    [Ui]::Click(283, 578)
+    Shot 'format-copied'
+    [Ui]::Press($ESC)
+    Save-App
+    Stop-App
+}
+"$script:failed problems"
+exit [Math]::Min($script:failed, 1)

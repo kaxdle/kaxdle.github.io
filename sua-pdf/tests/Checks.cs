@@ -14,6 +14,13 @@ namespace SuaPdf.Tests
     /// <summary>Checks that hold for any PDF: rewriting must not disturb anything that was not edited.</summary>
     internal static class Checks
     {
+        /// <summary>The password for locked files comes from the environment.</summary>
+        public static PdfDocument Load(string file)
+        {
+            string password = Environment.GetEnvironmentVariable("PASSWORD");
+            return PdfDocument.Load(File.ReadAllBytes(file), string.IsNullOrEmpty(password) ? null : password);
+        }
+
         private struct Seen
         {
             public string Text;
@@ -58,7 +65,7 @@ namespace SuaPdf.Tests
 
         public static int Rewrite(string file, int maxPages, bool draw)
         {
-            PdfDocument d = PdfDocument.Load(File.ReadAllBytes(file));
+            PdfDocument d = Load(file);
             int bad = 0, ops = 0;
             double worst = 0;
             for (int i = 0; i < d.Pages.Count && i < maxPages; i++)

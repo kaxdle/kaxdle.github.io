@@ -70,7 +70,7 @@ namespace SuaPdf.Tests
 
         public static int Run(string file, int maxPages)
         {
-            PdfDocument d = PdfDocument.Load(File.ReadAllBytes(file), Environment.GetEnvironmentVariable("PASSWORD"));
+            PdfDocument d = Checks.Load(file);
             EmbeddedFonts fonts = new EmbeddedFonts(d);
             int bad = 0, edits = 0;
             for (int i = 0; i < d.Pages.Count && i < maxPages; i++)

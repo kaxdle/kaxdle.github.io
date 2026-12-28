@@ -134,8 +134,9 @@ namespace SuaPdf.UI
         private int chosen, over = -1;
         public event Action<int> Picked;
 
-        public Segments(ToolTip tip, Icon[] icons, string[] tips)
+        public Segments(string name, ToolTip tip, Icon[] icons, string[] tips)
         {
+            Text = name;
             this.icons = icons;
             this.tips = tips;
             this.tip = tip;
@@ -201,8 +202,9 @@ namespace SuaPdf.UI
         /// <summary>While the knob is being dragged, and once when it is let go.</summary>
         public event Action<int> Sliding, Settled;
 
-        public Slider()
+        public Slider(string name)
         {
+            Text = name;
             Height = Theme.Px(26);
             Cursor = Cursors.Hand;
         }
@@ -278,8 +280,10 @@ namespace SuaPdf.UI
         /// <summary>The user is done here and the focus can go back to where it was.</summary>
         public event Action Done;
 
-        public NumberBox(double low, double high, double step, string unit)
+        /// <param name="name">Not shown, but read out by screen readers.</param>
+        public NumberBox(string name, double low, double high, double step, string unit)
         {
+            Text = box.AccessibleName = name;
             this.low = low;
             this.high = high;
             this.step = step;
@@ -429,6 +433,7 @@ namespace SuaPdf.UI
 
         public Swatch()
         {
+            Text = "Màu";
             Height = Theme.Px(30);
             Cursor = Cursors.Hand;
             Click += delegate { Open(); };
@@ -493,6 +498,7 @@ namespace SuaPdf.UI
 
         public Palette(int[] colors, int current, int cell)
         {
+            Text = "Bảng màu";
             this.colors = colors;
             this.current = current;
             this.cell = cell;
@@ -591,6 +597,7 @@ namespace SuaPdf.UI
         public Bar(ToolTip tip)
         {
             this.tip = tip;
+            Text = "Thanh công cụ";
             Height = Theme.Px(46);
             Dock = DockStyle.Top;
         }
@@ -713,7 +720,7 @@ namespace SuaPdf.UI
         Bad
     }
 
-    /// <summary>A message above the page, with up to two things the user can do about it.</summary>
+    /// <summary>A message below the page, with up to two things the user can do about it.</summary>
     internal sealed class Notice : Flat
     {
         private readonly Timer timer = new Timer();

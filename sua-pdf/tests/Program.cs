@@ -29,7 +29,7 @@ namespace SuaPdf.Tests
                         }
                     case "xray":
                         {
-                            PdfDocument d = PdfDocument.Load(File.ReadAllBytes(args[1]));
+                            PdfDocument d = Checks.Load(args[1]);
                             PageModel m = PageParser.Parse(d, d.Pages[int.Parse(args[2])]);
                             double w, h;
                             m.Page.DisplaySize(out w, out h);
@@ -42,7 +42,7 @@ namespace SuaPdf.Tests
                         return EditChecks.Run(args[1], args.Length > 2 ? int.Parse(args[2]) : 2, args.Length > 3 ? args[3] : null);
                     case "content":
                         {
-                            PdfDocument d = PdfDocument.Load(File.ReadAllBytes(args[1]));
+                            PdfDocument d = Checks.Load(args[1]);
                             using (Stream o = Console.OpenStandardOutput())
                             {
                                 byte[] b = PageParser.PageContent(d, d.Pages[int.Parse(args[2])]);
@@ -52,14 +52,14 @@ namespace SuaPdf.Tests
                         }
                     case "align":
                         {
-                            PdfDocument d = PdfDocument.Load(File.ReadAllBytes(args[1]));
+                            PdfDocument d = Checks.Load(args[1]);
                             PageModel m = PageParser.Parse(d, d.Pages[args.Length > 2 ? int.Parse(args[2]) : 0]);
                             foreach (TextLine l in m.Lines) Console.WriteLine("{0,-7}{1}", Alignment.Guess(m, l), l.Text);
                             return 0;
                         }
                     case "broken":
                         {
-                            PdfDocument d = PdfDocument.Load(File.ReadAllBytes(args[1]));
+                            PdfDocument d = Checks.Load(args[1]);
                             int lines = 0, bad = 0;
                             for (int i = 0; i < d.Pages.Count && i < 5; i++)
                                 foreach (TextLine l in PageParser.Parse(d, d.Pages[i]).Lines)
@@ -75,7 +75,7 @@ namespace SuaPdf.Tests
                     case "fonts":
                         {
                             // Which installed font would stand in for each font of the file.
-                            PdfDocument d = PdfDocument.Load(File.ReadAllBytes(args[1]));
+                            PdfDocument d = Checks.Load(args[1]);
                             HashSet<string> seen = new HashSet<string>();
                             for (int i = 0; i < d.Pages.Count && i < 5; i++)
                                 foreach (TextOp t in PageParser.Parse(d, d.Pages[i]).Texts)
@@ -109,7 +109,7 @@ namespace SuaPdf.Tests
         /// <summary>Glyph origins, one per line, for comparison with other PDF engines.</summary>
         private static int Glyphs(string[] args)
         {
-            PdfDocument d = PdfDocument.Load(File.ReadAllBytes(args[1]));
+            PdfDocument d = Checks.Load(args[1]);
             StringBuilder sb = new StringBuilder();
             foreach (PdfPage p in d.Pages)
             {
@@ -165,7 +165,7 @@ namespace SuaPdf.Tests
         /// <summary>apply FILE PAGE "text on the line" OUT key=value ...: one edit from the command line.</summary>
         private static int Apply(string[] args)
         {
-            PdfDocument d = PdfDocument.Load(File.ReadAllBytes(args[1]));
+            PdfDocument d = Checks.Load(args[1]);
             PdfPage p = d.Pages[int.Parse(args[2])];
             PageModel m = PageParser.Parse(d, p);
             TextLine l = m.Lines.Find(x => x.Text.Contains(args[3]));
@@ -211,7 +211,7 @@ namespace SuaPdf.Tests
 
         private static int Dump(string[] args)
         {
-            PdfDocument d = PdfDocument.Load(File.ReadAllBytes(args[1]));
+            PdfDocument d = Checks.Load(args[1]);
             int only = args.Length > 2 ? int.Parse(args[2]) : -1;
             Console.WriteLine("version {0}, {1} pages, repaired={2}", d.Version, d.Pages.Count, d.WasRepaired);
             foreach (PdfPage p in d.Pages)
