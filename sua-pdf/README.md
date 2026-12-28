@@ -37,9 +37,13 @@ Không cần cài gì, Windows 10 đã có sẵn trình biên dịch.
    SHA-256 của file này: `1B6527CD7A9D07BF50489369434AB2BC70B4A71A5A046A781256562700D1A5C3`
 2. Chạy `build.cmd`. Kết quả nằm trong `dist`.
 
-Có .NET SDK thì dùng `dotnet build src -c Release` cũng được. Đóng gói thành file zip:
+Có .NET SDK 8 thì dùng `dotnet build src -c Release` cũng được. Cách này ra đúng từng byte cùng một file, dù chạy trên
+Windows hay Linux. Đóng gói thành file zip:
 
     python tools\package.py dist\SuaPDF.exe lib\pdfium.dll
+
+Bước đóng gói bật thêm trong exe một cờ cho phép dùng tới 4 GB bộ nhớ. Muốn kiểm tra file phát hành có đúng là từ mã này
+mà ra thì biên dịch bằng SDK, đóng gói rồi so `SuaPDF.exe` trong hai file zip.
 
 ## Mã nguồn
 
@@ -50,7 +54,7 @@ Có .NET SDK thì dùng `dotnet build src -c Release` cũng được. Đóng gó
 | `src/UI` | Cửa sổ, khung gõ chữ, bảng bên phải. |
 | `src/Data` | Bảng tên ký tự và bề rộng của 14 font chuẩn, do `tools/gen_fontdata.py` tạo. |
 | `tests` | Chương trình kiểm tra lõi và các file mẫu. |
-| `tests/windows` | Kịch bản chạy trên Windows: kiểm tra lõi, điều khiển chuột và bàn phím thật, quét Defender. |
+| `tests/windows` | Kịch bản chạy trên Windows: kiểm tra lõi, sửa file vừa in từ trình duyệt, máy in ảo và WordPad, điều khiển chuột và bàn phím thật, quét Defender. |
 
 Mã viết theo C# 5 để trình biên dịch có sẵn trong Windows dịch được.
 
@@ -62,11 +66,13 @@ Mã viết theo C# 5 để trình biên dịch có sẵn trong Windows dịch đ
     Tests.exe rewrite FILE.pdf    ghi lại từng lệnh vẽ, trang phải y như cũ
     Tests.exe shapes FILE.pdf     xoá, dời, đổi màu từng hình
     Tests.exe session FILE.pdf    xem trước, hoàn tác, làm lại, lưu, bấm chọn
+    Tests.exe letters FILE.pdf    gõ vào mỗi dòng những chữ mà font trong file không có
+    Tests.exe lines FILE.pdf DANH-SACH.txt    các dòng đọc được phải đúng như danh sách
 
 ## Giới hạn
 
 - Đoạn văn trong PDF là nhiều dòng rời nên phải sửa từng dòng, chữ không tự tràn xuống dòng sau.
-- Trang quét là ảnh: chương trình che chữ cũ rồi viết chữ mới lên trên.
+- Trang quét là ảnh: chương trình che chữ cũ rồi viết chữ mới lên trên. Chữ đã bị biến thành nét vẽ cũng phải làm vậy.
 - Chưa hỗ trợ gõ chữ Ả Rập, Thái, Ấn Độ và các chữ cần ghép nét.
 
 ## Giấy phép của phần đi kèm

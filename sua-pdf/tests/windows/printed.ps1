@@ -128,6 +128,16 @@ foreach ($f in Get-ChildItem $Out -Filter *.pdf | Where-Object { $_.Name -notlik
     & $Tests draw $f.FullName 0 (Join-Path $Pictures "in-$($f.BaseName)-truoc.png")
     & $Tests draw (Join-Path $Out "moi-$($f.Name)") 0 (Join-Path $Pictures "in-$($f.BaseName)-sau.png")
 }
+# ---- characters that no font of the file has; on Windows many fonts with such characters are in collections (.ttc)
+$from = Get-ChildItem $Out -Filter *.pdf | Where-Object { $_.Name -notlike 'moi-*' } | Select-Object -First 1
+if ($from) {
+    $to = Join-Path $Out 'moi-chu-han.pdf'
+    $said = & $Tests apply $from.FullName 0 'Times New Roman' $to 'text=Chữ Hán 中文 日本 한국 và ký hiệu ☑ ✓ →'
+    "==== other characters in $($from.Name)"
+    $said
+    if (-not (@($said) -match 'found: Chữ Hán 中文 日本 한국 và ký hiệu ☑ ✓ →')) { $bad++; 'Some characters are missing' }
+    & $Tests draw $to 0 (Join-Path $Pictures 'in-chu-han.png')
+}
 "$made files made, $bad runs with problems"
 if (-not $made) { exit 1 }
 exit [Math]::Min($bad, 1)

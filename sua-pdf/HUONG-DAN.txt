@@ -72,5 +72,7 @@ Giới hạn
 - Font trong file PDF thường chỉ chứa những chữ đã dùng. Gõ chữ chưa có thì chương trình tìm đúng font đó trên máy,
   nếu máy không có thì mượn font có bề rộng chữ gần nhất và báo cho bạn biết.
 - Đoạn văn trong file PDF là nhiều dòng riêng nên phải sửa từng dòng, chữ không tự tràn xuống dòng sau.
+- Chữ đã bị biến thành nét vẽ thì bấm vào không sửa được. Hay gặp trong file thiết kế, hoặc khi in chữ đậm qua
+  "Microsoft Print to PDF" bằng font không có bản đậm. Dùng "Che vùng" rồi "Viết chữ".
 - Chưa hỗ trợ gõ chữ Ả Rập, Thái, Ấn Độ và các chữ cần ghép nét.
 - File có chữ ký số vẫn sửa được nhưng chữ ký sẽ không còn hợp lệ.

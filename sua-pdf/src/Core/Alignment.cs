@@ -24,6 +24,7 @@ namespace SuaPdf.Core
     {
         private struct Near
         {
+            public TextLine Line;
             public double Away, A, B, Space;
             public bool Stretched;
         }
@@ -45,7 +46,7 @@ namespace SuaPdf.Core
                 if (o == l || o.Hidden || l.Twins.Contains(o) || o.Vertical != l.Vertical || o.U.Dot(l.U) < 0.9998 || !o.Ink(out oa, out ob)) continue;
                 PointD d = o.Origin - l.Origin;
                 double s = d.Dot(l.U);
-                Near n = new Near { Away = Math.Abs(d.Dot(l.N)), A = oa + s, B = ob + s };
+                Near n = new Near { Line = o, Away = Math.Abs(d.Dot(l.N)), A = oa + s, B = ob + s };
                 if (n.Away < 0.5 * l.Size) continue;
                 n.Space = WordSpace(o);
                 n.Stretched = IsStretched(o);
@@ -55,11 +56,12 @@ namespace SuaPdf.Core
             near.Sort(delegate(Near x, Near y) { return x.Away.CompareTo(y.Away); });
             if (near.Count > 8) near.RemoveRange(8, near.Count - 8);
 
-            int left = 0, right = 0, center = 0, both = 0;
+            int left = 0, right = 0, center = 0, both = 0, closest = int.MaxValue;
             double width = 0, rightOff = double.MaxValue, centerOff = double.MaxValue;
             List<double> starts = new List<double>();
-            foreach (Near n in near)
+            for (int i = 0; i < near.Count; i++)
             {
+                Near n = near[i];
                 bool la = Math.Abs(n.A - a) < tol, rb = Math.Abs(n.B - b) < tol;
                 if (la) left++;
                 if (rb)
@@ -70,8 +72,13 @@ namespace SuaPdf.Core
                     starts.Add(n.A);
                     width = Math.Max(width, n.B - n.A);
                 }
-                // Lines of the same length by chance have word spaces as their fonts have them; justified ones have not.
-                if (la && rb && (stretched || n.Stretched) && !(Math.Abs(n.Space - space) < 0.01 * l.Em)) both++;
+                if (la && Math.Abs(n.B - b) < 0.2 * l.Em && ShareFont(l, n.Line))
+                {
+                    // Good typesetting lets a hyphen or a comma at the end of a line stick out a little.
+                    closest = Math.Min(closest, i);
+                    // Lines of the same length by chance have word spaces as their fonts have them; justified ones have not.
+                    if (rb && (stretched || n.Stretched) && !(Math.Abs(n.Space - space) < 0.01 * l.Em)) both++;
+                }
                 if (la || rb || Math.Abs(n.A + n.B - a - b) >= 2 * tol) continue;
                 center++;
                 centerOff = Math.Min(centerOff, Math.Abs(n.A + n.B - a - b) / 2);
@@ -81,7 +88,8 @@ namespace SuaPdf.Core
 
             if (words >= 3 && !IsNumber(l.Text))
             {
-                if (both > 0) return Edge.Both;
+                // A single one says little, unless the line right above or below is as long.
+                if (both > 1 || (both == 1 && closest < 2)) return Edge.Both;
                 // The indented first line of a justified paragraph is nearly as long as the lines that end where it ends.
                 if (right >= 2 && anyStretched && b - a > 0.75 * width && Densest(starts, tol) >= 2) return Edge.Both;
             }
@@ -129,6 +137,15 @@ namespace SuaPdf.Core
                 end = c.S1;
             }
             return n == 0 ? double.NaN : sum / n;
+        }
+
+        private static bool ShareFont(TextLine a, TextLine b)
+        {
+            HashSet<string> names = new HashSet<string>();
+            foreach (TextOp t in a.Ops()) names.Add(FontLibrary.BaseKey(t.State.Font.Name));
+            foreach (TextOp t in b.Ops())
+                if (names.Contains(FontLibrary.BaseKey(t.State.Font.Name))) return true;
+            return false;
         }
 
         /// <summary>False when the words are just one ordinary space of their font apart. Text recognition fits whole lines by their width.</summary>
