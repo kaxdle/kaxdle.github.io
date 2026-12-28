@@ -428,7 +428,7 @@ function Expect([string[]]$texts, [string]$in = $file) {
 }
 # The window in which Windows asks for a file takes its time when it is shown for the first time.
 function Wait-FileDialog {
-    [Ui]::Await('File &name', 30)
+    [Ui]::Await('ShellView', 30)
     Start-Sleep -Milliseconds 800
 }
 function Expect-Title([string]$title) {
