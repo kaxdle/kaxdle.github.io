@@ -246,6 +246,17 @@ function Shot([string]$name) {
     $script:n++
     [Ui]::Shot((Join-Path (Resolve-Path $Out).Path ('{0:00}-{1}.png' -f $script:n, $name)))
 }
+# The pictures as text, for whoever can only read the log.
+function Write-Shots {
+    Add-Type -AssemblyName System.Drawing
+    '::group::Pictures'
+    foreach ($f in Get-ChildItem $Out -Filter *.png) {
+        $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes($f.FullName))
+        "PICTURE $($f.Name) $($b.Length)"
+        for ($i = 0; $i -lt $b.Length; $i += 8000) { 'P64 ' + $b.Substring($i, [Math]::Min(8000, $b.Length - $i)) }
+    }
+    '::endgroup::'
+}
 function Save-App {
     [Ui]::Press($CTRL, 0x53)
     [Ui]::Button('Ghi đè')
@@ -355,5 +366,6 @@ Try-Part 'copy format' {
     Save-App
     Stop-App
 }
+Write-Shots
 "$script:failed problems"
 exit [Math]::Min($script:failed, 1)

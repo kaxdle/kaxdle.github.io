@@ -1,10 +1,10 @@
 ﻿# Scans the program with Microsoft Defender. A harmless test file proves that the scanner really works.
-param([string[]]$Paths)
+param([string]$Paths)
 $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
 & $mp -SignatureUpdate | Select-Object -Last 3
 Get-MpComputerStatus | Format-List AMServiceEnabled, AntivirusEnabled, RealTimeProtectionEnabled, BehaviorMonitorEnabled, AMEngineVersion, AntivirusSignatureVersion, AntivirusSignatureLastUpdated
 $bad = 0
-foreach ($p in ($Paths -split ',').Trim()) {
+foreach ($p in $Paths -split ',') {
     $full = (Resolve-Path $p).Path
     $o = & $mp -Scan -ScanType 3 -File $full -DisableRemediation
     "exit $LASTEXITCODE  $full  $($o | Select-Object -Last 1)"

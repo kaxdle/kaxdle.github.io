@@ -56,6 +56,7 @@ jobs:
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\core.ps1 -Tests out\csc\Tests.exe -Samples tests\samples -Out out\core
 
       - name: Mouse and keyboard, with Defender watching
+        if: success() || failure()
         run: |
           Set-MpPreference -DisableRealtimeMonitoring $false -DisableBehaviorMonitoring $false -DisableIOAVProtection $false -ErrorAction Continue
           powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\ui.ps1 -Exe out\app\SuaPDF\SuaPDF.exe -Samples tests\samples -Out out\ui -Tests out\csc\Tests.exe
@@ -63,7 +64,7 @@ jobs:
 
       - name: Defender scan
         if: always()
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\defender.ps1 -Paths out\SuaPDF.zip, out\app, out\csc
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\defender.ps1 -Paths 'out\SuaPDF.zip,out\app,out\csc'
 
       - uses: actions/upload-artifact@v4
         if: always()

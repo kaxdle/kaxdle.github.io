@@ -86,10 +86,18 @@ namespace SuaPdf.Tests
             return s.Substring(0, a) + with + s.Substring(b);
         }
 
+        /// <summary>The Linux font, or the one that Windows has in its place.</summary>
+        private static FontFace Installed(string linux, string windows, bool bold)
+        {
+            FontFace f = Library.Find(linux, bold, false) ?? Library.Find(windows, bold, false);
+            if (f == null) throw new InvalidOperationException("Neither " + linux + " nor " + windows + " is installed");
+            return f;
+        }
+
         public static int Run(string file, int maxPages, string save)
         {
-            string password = Environment.GetEnvironmentVariable("PASSWORD");
-            PdfDocument d = PdfDocument.Load(File.ReadAllBytes(file), password);
+            PdfDocument d = Checks.Load(file);
+            FontFace serif = Installed("Liberation Serif", "Times New Roman", true), sans = Installed("Liberation Sans", "Arial", false);
             EmbeddedFonts fonts = new EmbeddedFonts(d);
             int bad = 0, edits = 0;
             List<string> expected = new List<string>();
@@ -114,7 +122,7 @@ namespace SuaPdf.Tests
                             c.Alpha = 0.6;
                         }
                         if (kind == 4) text = "";
-                        if (kind == 5) c.Font = Library.Find("Liberation Serif", true, false);
+                        if (kind == 5) c.Font = serif;
                         if (kind == 6)
                         {
                             c.ToFront = true;
@@ -153,7 +161,7 @@ namespace SuaPdf.Tests
                             else if (Squash(found.Text).IndexOf(Squash(text), StringComparison.Ordinal) < 0) err = "text is '" + found.Text + "'";
                             else if (kind == 2 && Turn(found.Angle - l.Angle - 33) > 0.1) err = "angle " + found.Angle;
                             else if (kind == 3 && (found.Color.Argb != unchecked((int)0xFF1F6FEB) || Math.Abs(found.First.State.FillAlpha - 0.6) > 1e-6)) err = "colour " + found.Color.Argb.ToString("X") + " " + found.First.State.FillAlpha;
-                            else if (kind == 5 && Library.Find("Liberation Serif", true, false).Has(Squash(text)) && !found.Glyphs.Exists(g => g.Op.State.Font.Name.StartsWith("LiberationSerif", StringComparison.Ordinal))) err = "font " + found.Font.Name;
+                            else if (kind == 5 && serif.Has(Squash(text)) && !found.Glyphs.Exists(g => g.Op.State.Font.Name.StartsWith(serif.Family.Replace(" ", ""), StringComparison.Ordinal))) err = "font " + found.Font.Name;
                             else if (kind != 2 && kind != 7 && kind != 9) err = Edges(l, found, text, keep);
                             else if (kind == 7 && found.Text == text && found.End - found.Start > (l.End - l.Start) * 1.3 * 1.01) err = "width " + (found.End - found.Start) + " of " + (l.End - l.Start) * 1.3;
                         }
@@ -180,7 +188,7 @@ namespace SuaPdf.Tests
                     PageEditor e = new PageEditor(m, Library, fonts);
                     if (kind == 0) e.ChangeLine(pick[0], new LineChange { Text = "Đã sửa trang " + (i + 1), Color = 0xCC0000 });
                     if (kind == 1) e.DeleteLine(pick[0]);
-                    if (kind == 2) e.AddText(new PointD(p.Box.X0 + 20, p.Box.Y0 + 20), 15, "Chữ thêm mới " + (i + 1), Library.Find("Liberation Sans", false, false), 14, 0x0000CC, -1, 1.2);
+                    if (kind == 2) e.AddText(new PointD(p.Box.X0 + 20, p.Box.Y0 + 20), 15, "Chữ thêm mới " + (i + 1), sans, 14, 0x0000CC, -1, 1.2);
                     e.Apply();
                 }
                 expected.Add(Lines(d, p));
@@ -188,7 +196,7 @@ namespace SuaPdf.Tests
             if (save != null)
             {
                 using (FileStream o = File.Create(save)) PdfWriter.Save(d, o);
-                PdfDocument again = PdfDocument.Load(File.ReadAllBytes(save), password);
+                PdfDocument again = Checks.Load(save);
                 if (again.Pages.Count != d.Pages.Count || again.WasRepaired)
                 {
                     bad++;
