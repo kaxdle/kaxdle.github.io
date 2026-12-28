@@ -47,7 +47,7 @@ namespace SuaPdf.Tests
         {
             string password = Environment.GetEnvironmentVariable("PASSWORD");
             byte[] data = File.ReadAllBytes(file);
-            EditSession s = new EditSession(file, data, string.IsNullOrEmpty(password) ? null : password, delegate { return EditChecks.Library; });
+            EditSession s = new EditSession(file, data, string.IsNullOrEmpty(password) ? null : password, EditChecks.Library);
             int[] pages = new int[Math.Min(most, s.PageCount)];
             for (int i = 0; i < pages.Length; i++) pages[i] = i;
             foreach (int p in pages) Pick(s.Model(p));
@@ -129,7 +129,7 @@ namespace SuaPdf.Tests
                     Expect(s.IsDirty, "not dirty after undoing what was saved");
                     s.Redo();
                     Expect(!s.IsDirty, "dirty although it is as it was saved");
-                    EditSession again = new EditSession(to, File.ReadAllBytes(to), string.IsNullOrEmpty(password) ? null : password, delegate { return EditChecks.Library; });
+                    EditSession again = new EditSession(to, File.ReadAllBytes(to), string.IsNullOrEmpty(password) ? null : password, EditChecks.Library);
                     foreach (int p in pages)
                     {
                         string a = EditChecks.Lines(s.Model(p)), b = EditChecks.Lines(again.Model(p));

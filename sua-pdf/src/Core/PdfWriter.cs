@@ -193,10 +193,10 @@ namespace SuaPdf.Core
             PdfDict d = s.Dict.Clone();
             byte[] buf = s.Buf;
             int off = s.Off, len = s.Len;
-            // The key depends on number and generation, so only a generation 0 stream that keeps
-            // its number can be copied while still encrypted.
-            bool copy = encrypt && s.CryptNum == num && s.CryptGen == 0;
-            bool wasPlain = s.Plain || (s.CryptNum == 0 && s.Buf == doc.Data);
+            // What nobody touched is copied as it is. The key depends on number and generation, so an encrypted
+            // stream can only be copied when its generation is 0 and it keeps its number. Streams that were stored
+            // unencrypted on purpose (identity filter, metadata) stay so.
+            bool copy = s.CryptNum == 0 ? s.Buf == doc.Data : encrypt && s.CryptNum == num && s.CryptGen == 0;
             if (!copy)
             {
                 buf = doc.RawBytes(s);
@@ -213,8 +213,7 @@ namespace SuaPdf.Core
                         d["DecodeParms"] = null;
                     }
                 }
-                // Streams that were stored unencrypted on purpose (identity filter, metadata) stay so.
-                if (encrypt && canEncrypt && !wasPlain)
+                if (encrypt && canEncrypt && !s.Plain)
                 {
                     buf = doc.Crypto.EncryptStream(buf, num, 0);
                     len = buf.Length;

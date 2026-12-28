@@ -390,7 +390,9 @@ namespace SuaPdf.UI
             FontBox.EndUpdate();
             FontBox.SelectedIndex = used = list.Count > 0 ? 0 : -1;
             filling = false;
-            fontNote.Text = note ?? "";
+            if (fontNote.Text == note) return;
+            fontNote.Text = note;
+            Arrange();
         }
 
         private void FontChosen()
@@ -398,13 +400,6 @@ namespace SuaPdf.UI
             if (filling || FontBox.SelectedIndex < 0 || FontBox.SelectedIndex == used) return;
             used = FontBox.SelectedIndex;
             if (FontPicked != null) FontPicked((FontChoice)FontBox.SelectedItem);
-        }
-
-        public void SetFontNote(string note)
-        {
-            if (fontNote.Text == note) return;
-            fontNote.Text = note;
-            Arrange();
         }
 
         public void SetAlpha(double a)

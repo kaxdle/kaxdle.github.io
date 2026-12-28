@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace SuaPdf.Core
 {
@@ -10,7 +12,7 @@ namespace SuaPdf.Core
     {
         public string Path;
         public int Index;
-        public string Family, FullName, PostScriptName;
+        public string Family, SubFamily, FullName, PostScriptName;
         public bool Bold, Italic, Fixed, Serif;
         public int Weight;
         private TrueTypeFont font, small;
@@ -72,7 +74,8 @@ namespace SuaPdf.Core
 
     /// <summary>
     /// Installed TrueType fonts, found by reading the font folders. Used when the font inside the PDF
-    /// has no glyph for a character the user typed.
+    /// has no glyph for a character the user typed. The folders are read in the background, which can take
+    /// seconds while a virus scanner looks at every file; only who asks for a font before that has to wait.
     /// </summary>
     public sealed class FontLibrary
     {
@@ -107,9 +110,28 @@ namespace SuaPdf.Core
         private static readonly string[] FixedFallback = { "Courier New", "Liberation Mono", "Consolas", "DejaVu Sans Mono" };
         private static readonly string[] SymbolFallback = { "Segoe UI Symbol", "Segoe UI", "Microsoft YaHei", "Yu Gothic", "MS Gothic", "Malgun Gothic", "SimSun", "DejaVu Sans" };
 
-        private readonly List<FontFace> faces = new List<FontFace>();
-        private readonly Dictionary<string, FontFace> byName = new Dictionary<string, FontFace>(StringComparer.Ordinal);
-        private readonly SortedDictionary<string, List<FontFace>> families = new SortedDictionary<string, List<FontFace>>(StringComparer.CurrentCultureIgnoreCase);
+        /// <summary>What the folders contain.</summary>
+        private sealed class Found
+        {
+            public readonly List<FontFace> Faces = new List<FontFace>();
+            public readonly Dictionary<string, FontFace> ByName = new Dictionary<string, FontFace>(StringComparer.Ordinal);
+            public readonly SortedDictionary<string, List<FontFace>> Families = new SortedDictionary<string, List<FontFace>>(StringComparer.CurrentCultureIgnoreCase);
+
+            public void Add(FontFace f)
+            {
+                Faces.Add(f);
+                List<FontFace> family;
+                if (!Families.TryGetValue(f.Family, out family)) Families[f.Family] = family = new List<FontFace>();
+                family.Add(f);
+                foreach (string name in new[] { f.PostScriptName, f.FullName, f.Family + f.SubFamily })
+                {
+                    string k = Key(name);
+                    if (k.Length > 0 && !ByName.ContainsKey(k)) ByName[k] = f;
+                }
+            }
+        }
+
+        private readonly Task<Found> reading;
 
         public static string[] DefaultFolders
         {
@@ -126,46 +148,81 @@ namespace SuaPdf.Core
 
         public FontLibrary(params string[] folders)
         {
+            reading = Task.Factory.StartNew(delegate { return Read(folders); }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        }
+
+        /// <summary>Over when all fonts are known.</summary>
+        public Task Reading { get { return reading; } }
+
+        public bool IsReady { get { return reading.IsCompleted; } }
+        public IEnumerable<string> Families { get { return reading.Result.Families.Keys; } }
+
+        private static Found Read(string[] folders)
+        {
+            List<string> files = new List<string>();
             foreach (string dir in folders)
             {
-                if (!Directory.Exists(dir)) continue;
-                string[] files;
+                string[] all;
                 try
                 {
-                    files = Directory.GetFiles(dir, "*", Path.DirectorySeparatorChar == '/' ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly);
+                    if (!Directory.Exists(dir)) continue;
+                    all = Directory.GetFiles(dir, "*", Path.DirectorySeparatorChar == '/' ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly);
+                }
+                catch (IOException)
+                {
+                    continue;
                 }
                 catch (UnauthorizedAccessException)
                 {
                     continue;
                 }
-                Array.Sort(files, StringComparer.OrdinalIgnoreCase);
-                foreach (string f in files)
-                {
-                    string ext = Path.GetExtension(f).ToLowerInvariant();
-                    if (ext == ".ttf" || ext == ".ttc") AddFile(f);
-                }
+                Array.Sort(all, StringComparer.OrdinalIgnoreCase);
+                files.AddRange(Array.FindAll(all, f => f.EndsWith(".ttf", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".ttc", StringComparison.OrdinalIgnoreCase)));
             }
+
+            // Most of the time goes into waiting for the disk and the virus scanner, so several files are opened at once.
+            List<FontFace>[] faces = new List<FontFace>[files.Count];
+            int next = -1;
+            ThreadStart work = delegate
+            {
+                for (int i; (i = Interlocked.Increment(ref next)) < faces.Length;) faces[i] = ReadFile(files[i]);
+            };
+            List<Thread> helpers = new List<Thread>();
+            for (int i = Math.Min(4, Environment.ProcessorCount); i > 1; i--)
+            {
+                Thread t = new Thread(work) { IsBackground = true, Name = "Fonts" };
+                t.Start();
+                helpers.Add(t);
+            }
+            work();
+            foreach (Thread t in helpers) t.Join();
+
+            Found found = new Found();
+            foreach (List<FontFace> list in faces) list.ForEach(found.Add);
+            return found;
         }
 
-        public IEnumerable<string> Families { get { return families.Keys; } }
-
-        private void AddFile(string path)
+        private static List<FontFace> ReadFile(string path)
         {
+            List<FontFace> r = new List<FontFace>();
             try
             {
                 using (FileStream s = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
                 {
                     byte[] head = ReadAt(s, 0, 12);
                     int count = head == null ? 0 : Math.Min(TrueTypeFont.FaceCount(head), 64);
-                    for (int i = 0; i < count; i++) AddFace(path, i, ReadTables(s, i, "name", "OS/2", "head", "post", "maxp"));
+                    for (int i = 0; i < count; i++)
+                    {
+                        FontFace f = Describe(path, i, ReadTables(s, i, "name", "OS/2", "head", "post", "maxp"));
+                        if (f != null) r.Add(f);
+                    }
                 }
             }
-            catch (IOException)
+            catch (Exception)
             {
+                // One damaged or locked file must not take all the others with it.
             }
-            catch (UnauthorizedAccessException)
-            {
-            }
+            return r;
         }
 
         private static byte[] ReadAt(Stream s, long pos, int n)
@@ -218,16 +275,17 @@ namespace SuaPdf.Core
             return glyf ? TrueTypeFont.Parse(TrueTypeFont.Pack(t), 0) : null;
         }
 
-        private void AddFace(string path, int index, TrueTypeFont f)
+        private static FontFace Describe(string path, int index, TrueTypeFont f)
         {
             // Fonts whose licence forbids embedding or subsetting must not end up in the document.
-            if (f == null || string.IsNullOrEmpty(f.Family) || (f.EmbeddingFlags & 0x000F) == 2 || (f.EmbeddingFlags & 0x0300) != 0) return;
+            if (f == null || string.IsNullOrEmpty(f.Family) || (f.EmbeddingFlags & 0x000F) == 2 || (f.EmbeddingFlags & 0x0300) != 0) return null;
 
-            FontFace face = new FontFace
+            return new FontFace
             {
                 Path = path,
                 Index = index,
                 Family = f.Family,
+                SubFamily = f.SubFamily,
                 FullName = f.FullName,
                 PostScriptName = f.PostScriptName,
                 Bold = f.IsBold,
@@ -236,15 +294,6 @@ namespace SuaPdf.Core
                 Fixed = f.IsFixedPitch,
                 Serif = f.Serif ?? PdfFont.HasSerifName(f.Family) ?? false
             };
-            faces.Add(face);
-            List<FontFace> fam;
-            if (!families.TryGetValue(face.Family, out fam)) families[face.Family] = fam = new List<FontFace>();
-            fam.Add(face);
-            foreach (string name in new[] { f.PostScriptName, f.FullName, f.Family + f.SubFamily })
-            {
-                string k = Key(name);
-                if (k.Length > 0 && !byName.ContainsKey(k)) byName[k] = face;
-            }
         }
 
         /// <summary>Folds the many spellings of a font name: "TimesNewRomanPS-BoldMT", "Times New Roman,Bold" ...</summary>
@@ -274,7 +323,7 @@ namespace SuaPdf.Core
         public FontFace Find(string family, bool bold, bool italic)
         {
             List<FontFace> list;
-            if (family == null || !families.TryGetValue(family, out list)) return null;
+            if (family == null || !reading.Result.Families.TryGetValue(family, out list)) return null;
             FontFace best = null;
             int bestScore = int.MaxValue;
             foreach (FontFace f in list)
@@ -311,16 +360,16 @@ namespace SuaPdf.Core
         private FontFace FindNamed(PdfFont font)
         {
             FontFace f;
-            if (byName.TryGetValue(Key(font.Name), out f)) return f;
+            if (reading.Result.ByName.TryGetValue(Key(font.Name), out f)) return f;
             string b = BaseKey(font.Name);
             foreach (string[] group in Aliases)
             {
                 if (Array.IndexOf(group, b) < 0) continue;
                 foreach (string name in group)
-                    foreach (KeyValuePair<string, List<FontFace>> kv in families)
-                        if (Key(kv.Key) == name)
+                    foreach (string family in Families)
+                        if (Key(family) == name)
                         {
-                            f = Find(kv.Key, font.Bold, font.Italic);
+                            f = Find(family, font.Bold, font.Italic);
                             if (f != null && f.Italic == font.Italic && f.Bold == font.Bold) return f;
                         }
             }
@@ -331,7 +380,7 @@ namespace SuaPdf.Core
         {
             // Another weight of the same family beats everything else.
             string b = BaseKey(font.Name);
-            foreach (string family in families.Keys)
+            foreach (string family in Families)
                 if (b.Length > 3 && Key(family) == b) yield return Find(family, font.Bold, font.Italic);
             foreach (string family in TextFonts)
             {
@@ -399,9 +448,9 @@ namespace SuaPdf.Core
                     FontFace f = Find(name, bold, italic);
                     if (f != null && f.Has(text)) return f;
                 }
-            foreach (FontFace f in faces)
+            foreach (FontFace f in reading.Result.Faces)
                 if (f.Bold == bold && f.Italic == italic && f.Has(text)) return f;
-            foreach (FontFace f in faces)
+            foreach (FontFace f in reading.Result.Faces)
                 if (f.Has(text)) return f;
             return null;
         }

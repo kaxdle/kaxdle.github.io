@@ -74,6 +74,9 @@ namespace SuaPdf.Tests
                         }
                     case "fonts":
                         {
+                            Stopwatch w = Stopwatch.StartNew();
+                            Console.WriteLine("{0} font families, read in {1} ms", new List<string>(EditChecks.Library.Families).Count, w.ElapsedMilliseconds);
+                            if (args.Length < 2) return 0;
                             // Which installed font would stand in for each font of the file.
                             PdfDocument d = Checks.Load(args[1]);
                             HashSet<string> seen = new HashSet<string>();

@@ -116,6 +116,12 @@ namespace SuaPdf.UI
 
             side.Pressed += delegate(string what) { Guard(delegate { OnCommand(what); }); };
             side.FontPicked += delegate(FontChoice c) { Guard(delegate { PickFont(c); }); };
+            side.FontBox.DropDown += delegate
+            {
+                if (!shortList) return;
+                session.Fonts.Reading.Wait();
+                FillFonts();
+            };
             side.FontBox.DropDownClosed += delegate
             {
                 // What is typed next belongs on the page, not into the list. Windows is still busy with closing it.
@@ -1036,9 +1042,7 @@ namespace SuaPdf.UI
             }
             if (writing != null)
             {
-                List<FontChoice> fam = new List<FontChoice> { new FontChoice { Name = writing.Family, Family = writing.Family, Note = "đang dùng" } };
-                AddFamilies(fam);
-                side.SetFonts(fam, "");
+                FillFonts();
                 side.BoldButton.On = writing.Bold;
                 side.ItalicButton.On = writing.Italic;
                 side.SizeBox.Value = writing.Size;
@@ -1088,16 +1092,7 @@ namespace SuaPdf.UI
         private void ShowLine(Layer l, SidePanel.Parts parts)
         {
             TextLine t = l.Line;
-            FontLibrary lib = session.Fonts;
-            List<FontChoice> list = new List<FontChoice> { new FontChoice { Name = t.Font.Name, Own = model.FontOf(t.First), Note = "đang dùng" } };
-            foreach (DocFont f in model.UsedFonts())
-                if (f.Font != t.Font && f.Font.Name.Length > 0 && !list.Exists(delegate(FontChoice x) { return x.Name == f.Font.Name; })) list.Add(new FontChoice { Name = f.Font.Name, Own = f, Note = "trong file" });
-            AddFamilies(list);
-            FontFace same = lib.FindSame(t.Font), near = same == null ? lib.FindSimilar(t.Font, "a") : null;
-            string note = same != null && FontLibrary.IsCalled(same, t.Font) ? "Máy có font này, gõ thêm chữ gì cũng khớp."
-                : same != null ? "Máy không có font này nhưng có " + same + " cùng khuôn. Chữ nào trong file chưa có hình sẽ lấy từ đó."
-                : near == null ? "" : "Máy không có font này. Chữ nào trong file chưa có hình sẽ mượn " + near + ".";
-            side.SetFonts(list, note);
+            FillFonts();
             side.BoldButton.On = t.Font.Bold;
             side.ItalicButton.On = t.Font.Italic;
             side.SizeBox.Value = Math.Round(t.Size, 2);
@@ -1117,9 +1112,41 @@ namespace SuaPdf.UI
             side.Show("Dòng chữ", under ? "Đang nằm dưới lớp phủ. Sửa xong vẫn nằm dưới, trừ khi bấm “Đưa lên trên”." : "", parts);
         }
 
-        private void AddFamilies(List<FontChoice> list)
+        /// <summary>The list was filled while the fonts of this computer were still being read.</summary>
+        private bool shortList;
+
+        private void FillFonts()
         {
-            foreach (string f in session.Fonts.Families) list.Add(new FontChoice { Name = f, Family = f });
+            shortList = !session.Fonts.IsReady;
+            List<FontChoice> list = new List<FontChoice>();
+            string note = "";
+            if (writing != null) list.Add(new FontChoice { Name = writing.Family, Family = writing.Family, Note = "đang dùng" });
+            else
+            {
+                TextLine t = chosen[0].Line;
+                list.Add(new FontChoice { Name = t.Font.Name, Own = model.FontOf(t.First), Note = "đang dùng" });
+                foreach (DocFont f in model.UsedFonts())
+                    if (f.Font != t.Font && f.Font.Name.Length > 0 && !list.Exists(delegate(FontChoice x) { return x.Name == f.Font.Name; })) list.Add(new FontChoice { Name = f.Font.Name, Own = f, Note = "trong file" });
+                note = shortList ? "Đang đọc danh sách font của máy…" : AboutFont(t.Font);
+            }
+            if (!shortList)
+                foreach (string f in session.Fonts.Families) list.Add(new FontChoice { Name = f, Family = f });
+            side.SetFonts(list, note);
+        }
+
+        private string AboutFont(PdfFont font)
+        {
+            FontFace same = session.Fonts.FindSame(font), near = same == null ? session.Fonts.FindSimilar(font, "a") : null;
+            return same != null && FontLibrary.IsCalled(same, font) ? "Máy có font này, gõ thêm chữ gì cũng khớp."
+                : same != null ? "Máy không có font này nhưng có " + same + " cùng khuôn. Chữ nào trong file chưa có hình sẽ lấy từ đó."
+                : near == null ? "" : "Máy không có font này. Chữ nào trong file chưa có hình sẽ mượn " + near + ".";
+        }
+
+        /// <summary>Completes a list that was filled too early.</summary>
+        private void FontsKnown()
+        {
+            if (!shortList || session == null || (writing == null && (chosen.Count != 1 || chosen[0].Line == null))) return;
+            FillFonts();
         }
 
         private const string HowTo =

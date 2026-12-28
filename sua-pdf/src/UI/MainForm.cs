@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
-using System.Threading.Tasks;
 using System.Windows.Forms;
 using SuaPdf.Core;
 
@@ -14,7 +13,7 @@ namespace SuaPdf.UI
         private const string AppName = "SuaPDF";
         private const string Filter = "File PDF (*.pdf)|*.pdf|Mọi file|*.*";
 
-        private static readonly Task<FontLibrary> fonts = Task.Run(delegate { return new FontLibrary(FontLibrary.DefaultFolders); });
+        private static readonly FontLibrary fonts = new FontLibrary(FontLibrary.DefaultFolders);
 
         private readonly ToolTip tip = new ToolTip { InitialDelay = 450, ReshowDelay = 100, AutoPopDelay = 12000 };
         private readonly Bar bar;
@@ -100,6 +99,17 @@ namespace SuaPdf.UI
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
+            fonts.Reading.ContinueWith(delegate
+            {
+                try
+                {
+                    BeginInvoke((Action)FontsKnown);
+                }
+                catch (InvalidOperationException)
+                {
+                    // The window is gone already.
+                }
+            });
             string f = fileToOpen;
             fileToOpen = null;
             if (f != null) BeginInvoke((Action)delegate { OpenFile(f); });
@@ -184,7 +194,7 @@ namespace SuaPdf.UI
             {
                 try
                 {
-                    return new EditSession(path, data, password, delegate { return fonts.Result; });
+                    return new EditSession(path, data, password, fonts);
                 }
                 catch (PdfPasswordException e)
                 {
@@ -216,7 +226,7 @@ namespace SuaPdf.UI
                 if (p == null) return;
                 try
                 {
-                    EditSession s = new EditSession(session.Path, session.Doc.Data, p, delegate { return fonts.Result; });
+                    EditSession s = new EditSession(session.Path, session.Doc.Data, p, fonts);
                     if (s.Doc.CanModify)
                     {
                         Take(s);

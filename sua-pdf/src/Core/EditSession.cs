@@ -22,7 +22,7 @@ namespace SuaPdf.Core
 
         private readonly object sync = new object();
         private readonly string password;
-        private readonly Func<FontLibrary> fonts;
+        private readonly FontLibrary fonts;
         private readonly EmbeddedFonts embedded;
         private readonly PageModel[] models;
         private readonly int[] versions;
@@ -38,8 +38,7 @@ namespace SuaPdf.Core
         /// <summary>File the document came from or was last saved to.</summary>
         public string Path { get; private set; }
 
-        /// <param name="fonts">Gives the installed fonts; may have to wait for them, so it is only asked when needed.</param>
-        public EditSession(string path, byte[] data, string password, Func<FontLibrary> fonts)
+        public EditSession(string path, byte[] data, string password, FontLibrary fonts)
         {
             Doc = PdfDocument.Load(data, password);
             Path = path;
@@ -51,7 +50,7 @@ namespace SuaPdf.Core
         }
 
         public int PageCount { get { return models.Length; } }
-        public FontLibrary Fonts { get { return fonts(); } }
+        public FontLibrary Fonts { get { return fonts; } }
 
         // ---------------------------------------------------------------- pages
 
@@ -145,7 +144,7 @@ namespace SuaPdf.Core
                 Drop();
                 int page = m.Page.Index;
                 if (m.Version != versions[page]) throw new InvalidOperationException("Trang đã thay đổi, hãy chọn lại.");
-                PageEditor e = new PageEditor(m, fonts(), embedded);
+                PageEditor e = new PageEditor(m, fonts, embedded);
                 edit(e);
                 EditResult r = e.Apply();
                 if (r.Changes.IsEmpty) return r;
@@ -215,7 +214,7 @@ namespace SuaPdf.Core
                             return -1;
                         }
                         PageModel m = models[i] ?? Parse(i);
-                        PageEditor e = new PageEditor(m, fonts(), embedded);
+                        PageEditor e = new PageEditor(m, fonts, embedded);
                         if (!edit(i, m, e)) continue;
                         foreach (string n in e.Apply().Notes)
                             if (!notes.Contains(n)) notes.Add(n);

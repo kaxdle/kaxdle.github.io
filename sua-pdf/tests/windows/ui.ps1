@@ -104,6 +104,19 @@ public static class Ui
         throw new Exception("The program does not say '" + start + "'. There are: " + string.Join(" | ", List()));
     }
 
+    /// <summary>The same for something that may take a while; tells how long it took.</summary>
+    public static string Await(string start, int seconds)
+    {
+        System.Diagnostics.Stopwatch w = System.Diagnostics.Stopwatch.StartNew();
+        while (w.ElapsedMilliseconds < seconds * 1000)
+        {
+            foreach (KeyValuePair<string, Rectangle> p in Parts())
+                if (p.Key.StartsWith(start)) return "  after " + w.ElapsedMilliseconds + " ms: " + p.Key;
+            Thread.Sleep(10);
+        }
+        throw new Exception("The program does not say '" + start + "' within " + seconds + " s. There are: " + string.Join(" | ", List()));
+    }
+
     /// <summary>Fails unless the font list shows a name that begins like this.</summary>
     public static string Font(string start)
     {
@@ -397,6 +410,8 @@ function Try-Part([string]$name, [scriptblock]$what) {
     }
 }
 
+"The first time that Defender sees the fonts: $(& $Tests fonts)"
+"Once more: $(& $Tests fonts)"
 Try-Part 'welcome' {
     Start-App '' 'welcome'
     Shot 'welcome'
@@ -410,6 +425,9 @@ Try-Part 'welcome' {
 Try-Part 'contract' {
     Start-App 'hop-dong.pdf' 'sua-chu.pdf' 595.3 841.9
     Click-Page 150 541
+    # Shown at once, even while the fonts of Windows are still being read.
+    [Ui]::Await('Dòng chữ', 2)
+    [Ui]::Await('Máy ', 60)
     [Ui]::List()
     [Ui]::Press($END)
     [Ui]::Type(' và bà Trần Thị Bưởi, số 5 ngõ Hoàng Quốc Việt')
@@ -560,7 +578,8 @@ Try-Part 'printed from the browser' {
     if (-not $pdf) { throw 'There is no such file' }
     Start-App $pdf.FullName 'trinh-duyet.pdf' 595.3 841.9
     Click-Line 'viết bằng Times New Roman'
-    [Ui]::See('Máy có font này')
+    [Ui]::Await('Dòng chữ', 2)
+    [Ui]::Await('Máy có font này', 60)
     [Ui]::Press($END)
     [Ui]::Type(' - sửa lần 3: Nguyễn Thuỵ Kỹ, Ỷ Ẵ')
     Shot 'browser-typed'
