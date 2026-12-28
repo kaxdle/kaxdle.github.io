@@ -426,8 +426,17 @@ function Expect([string[]]$texts, [string]$in = $file) {
         else { $script:failed++; "  WRONG in the saved file: '$t' is $(if ($gone) { 'still there' } else { 'missing' })"; $dump | Select-Object -First 60 }
     }
 }
+# The window in which Windows asks for a file takes its time when it is shown for the first time.
+function Wait-FileDialog {
+    [Ui]::Await('File &name', 30)
+    Start-Sleep -Milliseconds 800
+}
 function Expect-Title([string]$title) {
-    $p.Refresh()
+    for ($i = 0; $i -lt 30; $i++) {
+        $p.Refresh()
+        if ($p.MainWindowTitle -eq $title) { break }
+        Start-Sleep -Milliseconds 100
+    }
     if ($p.MainWindowTitle -ne $title) { throw "The title is '$($p.MainWindowTitle)' instead of '$title'" }
     "  title: $title"
 }
@@ -594,11 +603,12 @@ Try-Part 'open' {
     $script:file = Join-Path (Resolve-Path $Out).Path 'mo-file.pdf'
     Copy-Item (Join-Path $Samples 'mahoa-aes256.pdf') $file -Force
     [Ui]::Press($CTRL, 0x4F)
-    Start-Sleep -Milliseconds 2500
+    Wait-FileDialog
     Shot 'open-dialog'
     [Ui]::Type($file)
     [Ui]::Press($ENTER)
-    Start-Sleep -Milliseconds 700
+    [Ui]::Await('Tài liệu có mật khẩu', 10)
+    Start-Sleep -Milliseconds 300
     Shot 'open-password'
     [Ui]::Type('mo')
     [Ui]::Press($ENTER)
@@ -710,7 +720,7 @@ Try-Part 'font and save as' {
     [Ui]::Press($ESC)
     $new = Join-Path (Resolve-Path $Out).Path 'ban-moi.pdf'
     [Ui]::Press($CTRL, $SHIFT, 0x53)
-    Start-Sleep -Milliseconds 2500
+    Wait-FileDialog
     Shot 'save-as'
     Retype $new
     [Ui]::Press($ENTER)
