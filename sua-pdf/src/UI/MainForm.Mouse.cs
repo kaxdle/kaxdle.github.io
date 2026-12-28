@@ -493,14 +493,16 @@ namespace SuaPdf.UI
             return Common(ring, 0xFFFFFF);
         }
 
-        /// <summary>The colour of the writing in an area: the darkest pixels when they stand out from the paper.</summary>
+        /// <summary>The colour of the writing in an area: the darkest pixels when they stand out from the paper, else the lightest.</summary>
         private int Written(int page, Rectangle client, int paper)
         {
             List<int> all = new List<int>();
             Pick(page, client, delegate(int x, int y, int c) { all.Add(c); });
             all.Sort(delegate(int a, int b) { return Light(a).CompareTo(Light(b)); });
-            if (all.Count == 0 || Light(paper) - Light(all[all.Count / 50]) < 60) return 0;
-            return Common(all.GetRange(0, Math.Max(1, all.Count / 25)), 0);
+            int few = all.Count / 50, n = Math.Max(1, all.Count / 25);
+            if (all.Count == 0) return 0;
+            if (Light(paper) - Light(all[few]) >= 60) return Common(all.GetRange(0, n), 0);
+            return Light(all[all.Count - 1 - few]) - Light(paper) >= 60 ? Common(all.GetRange(all.Count - n, n), 0) : 0;
         }
 
         private static int Light(int c) { return (((c >> 16) & 255) * 299 + ((c >> 8) & 255) * 587 + (c & 255) * 114) / 1000; }

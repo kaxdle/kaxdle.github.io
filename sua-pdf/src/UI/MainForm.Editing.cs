@@ -295,6 +295,8 @@ namespace SuaPdf.UI
             brushLine = null;
             guides.Clear();
             ResetChange();
+            // Windows would hand the keyboard to the next box it finds, the font size for instance.
+            if (line.Typing) canvas.Focus();
             line.Visible = false;
             ShowSelection();
         }

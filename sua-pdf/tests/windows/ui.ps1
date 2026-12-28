@@ -273,14 +273,20 @@ public static class Ui
         t.SetApartmentState(ApartmentState.STA);
         t.Start();
         ready.WaitOne(8000);
-        // This script was started without a window, and Windows then hides the first one that it opens.
-        f.Invoke((System.Windows.Forms.MethodInvoker)delegate { f.Hide(); f.Show(); });
+        // This script was started without a window, and Windows then hides the first one that it opens. It also stays below
+        // the program, unless told otherwise.
+        f.Invoke((System.Windows.Forms.MethodInvoker)delegate { f.Hide(); f.Show(); SetWindowPos(f.Handle, new IntPtr(-1), 0, 0, 0, 0, 0x53); });
         Thread.Sleep(500);
         Point to = At(x, y);
         SetCursorPos(860, 640);
         Mouse(1, 0);
         Thread.Sleep(200);
-        if (TextOf(WindowFromPoint(new Point(860, 640))) != f.Text) throw new Exception("The window to drag from is not there");
+        string over = TextOf(WindowFromPoint(new Point(860, 640)));
+        if (over != "drag from here")
+        {
+            f.BeginInvoke((System.Windows.Forms.MethodInvoker)delegate { f.Close(); });
+            throw new Exception("The window to drag from is not there but '" + over + "'");
+        }
         Mouse(2, 0);
         Thread.Sleep(300);
         for (int i = 1; i <= 10; i++)
@@ -611,11 +617,13 @@ Try-Part 'protected folder' {
     for ($i = 0; $i -lt 12 -and -not $kept; $i++) {
         if ($i) { Start-Sleep -Seconds 3 }
         $probe = Join-Path $docs "thu-$i.pdf"
-        & $Tests edit (Join-Path $Samples 'toan-tu.pdf') 1 $probe 2>&1 | Out-Null
+        $said = Join-Path $env:TEMP 'thu.txt'
+        Start-Process $Tests -ArgumentList 'edit', "`"$(Join-Path (Resolve-Path $Samples).Path 'toan-tu.pdf')`"", 1, "`"$probe`"" -Wait -WindowStyle Hidden -RedirectStandardError $said
         $kept = -not (Test-Path $probe)
         Remove-Item $probe -ErrorAction SilentlyContinue
     }
     "  another unknown program is kept from writing there: $kept (try $i)"
+    if ($kept) { Get-Content $said | Select-Object -First 4 | ForEach-Object { "    $_" } }
     Click-Page 150 541
     Retype 'Sửa trong thư mục được bảo vệ'
     [Ui]::Press($ENTER)
@@ -623,10 +631,13 @@ Try-Part 'protected folder' {
     [Ui]::Button('Ghi đè')
     Start-Sleep -Milliseconds 1500
     Shot 'protected'
-    "  the file is $(if ((Get-FileHash $file).Hash -eq $before) { 'as before' } else { 'changed' })"
+    $same = (Get-FileHash $file).Hash -eq $before
+    "  the file is $(if ($same) { 'as before' } else { 'changed' })"
     Get-ChildItem $docs | ForEach-Object { "  in the folder: $($_.Name) $($_.Length)" }
     Get-WinEvent -LogName 'Microsoft-Windows-Windows Defender/Operational' -MaxEvents 30 -ErrorAction SilentlyContinue | Where-Object { 1123, 1124, 1127 -contains $_.Id } | Select-Object -First 2 | ForEach-Object { "  event $($_.Id): $($_.Message)" }
     [Ui]::Press($ESC)
+    # Nothing unsaved may be left, or the program asks before it closes.
+    if ($same) { [Ui]::Press($CTRL, 0x5A) }
     Stop-App
 }
 Set-MpPreference -EnableControlledFolderAccess Disabled -ErrorAction SilentlyContinue

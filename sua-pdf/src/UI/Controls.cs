@@ -324,6 +324,7 @@ namespace SuaPdf.UI
         private void OnKey(object sender, KeyEventArgs e)
         {
             if (e.KeyCode == Keys.Up || e.KeyCode == Keys.Down) Bump(e.KeyCode == Keys.Up ? 1 : -1);
+            else if (e.KeyData == (Keys.Control | Keys.A)) box.SelectAll();
             else if (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Escape)
             {
                 if (e.KeyCode == Keys.Escape) box.Text = Show(value);
