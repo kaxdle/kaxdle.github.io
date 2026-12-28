@@ -11,7 +11,10 @@ namespace SuaPdf.Core
         public TextOp Op;
         public int Index;
 
-        /// <summary>Start, visible end, and where the next glyph would naturally begin.</summary>
+        /// <summary>
+        /// Start, visible end, and where the next glyph would naturally begin; behind an accent that is drawn back over its
+        /// letter, that is where the letter ends.
+        /// </summary>
         public double S0, S1, Next;
 
         public FontChar Char { get { return Op.Glyphs[Index].Char; } }
@@ -134,22 +137,16 @@ namespace SuaPdf.Core
 
     internal static class LineBuilder
     {
-        // All in em. A word gap in badly justified text can approach a full em.
-        private const double MaxGap = 1.0, MaxOverlap = 0.6, SpaceGap = 0.2;
+        // All in em. A word gap in badly justified text can approach a full em. Where words are set apart by gaps only, the
+        // gaps of a tightly set line go down to 0.16; between letters they hardly ever reach 0.14.
+        private const double MaxGap = 1.0, MaxOverlap = 0.6, SpaceGap = 0.2, TightGap = 0.155, IdeographGap = 0.45, CellGap = 0.12;
         private const double MaxBaselineShift = 0.12;
 
         public static List<TextLine> Build(PageModel m)
         {
-            List<TextLine> lines = new List<TextLine>();
-            TextLine cur = null;
-            foreach (TextOp t in m.Texts)
-                foreach (TextLine piece in Split(t))
-                {
-                    if (cur != null && CanFollow(cur, piece)) Append(cur, piece);
-                    else lines.Add(cur = piece);
-                }
-            lines = JoinScattered(lines);
-            List<TextLine> result = new List<TextLine>();
+            List<TextLine> lines = Collect(m, null), result = new List<TextLine>();
+            Dictionary<TextOp, HashSet<int>> cuts = Columns.Find(lines);
+            if (cuts != null) lines = Collect(m, cuts);
             foreach (TextLine l in lines)
             {
                 Finish(l);
@@ -159,8 +156,28 @@ namespace SuaPdf.Core
             return result;
         }
 
+        /// <summary>Puts glyphs together that read as one line, except in front of those that are known to begin one.</summary>
+        private static List<TextLine> Collect(PageModel m, Dictionary<TextOp, HashSet<int>> cuts)
+        {
+            List<TextLine> lines = new List<TextLine>();
+            TextLine cur = null;
+            foreach (TextOp t in m.Texts)
+                foreach (TextLine piece in Split(t, m.Rules, cuts))
+                {
+                    if (cur != null && CanFollow(cur, piece, m.Rules, cuts)) Append(cur, piece);
+                    else lines.Add(cur = piece);
+                }
+            return JoinScattered(lines, m.Rules, cuts);
+        }
+
+        private static bool IsCut(Dictionary<TextOp, HashSet<int>> cuts, TextOp t, int glyph)
+        {
+            HashSet<int> at;
+            return cuts != null && cuts.TryGetValue(t, out at) && at.Contains(glyph);
+        }
+
         /// <summary>Cuts one operator where its own spacing jumps, e.g. a whole table row in a single TJ.</summary>
-        private static IEnumerable<TextLine> Split(TextOp t)
+        private static IEnumerable<TextLine> Split(TextOp t, Rules rules, Dictionary<TextOp, HashSet<int>> cuts)
         {
             if (t.Glyphs.Length == 0) yield break;
             GState s = t.State;
@@ -178,14 +195,22 @@ namespace SuaPdf.Core
             if (lean < 0.05) yield break;
             double size = Math.Abs(s.FontSize) * s.Font.EmScale * up.Length * lean, em = Math.Abs(s.FontSize * (vert ? 1 : s.Th)) * s.Font.EmScale * k;
 
-            int from = 0;
+            int from = 0, word = 0;
+            double ahead = double.MinValue;
+            PointD first = Start(t, 0, m);
             for (int i = 1; i <= t.Glyphs.Length; i++)
             {
                 if (i < t.Glyphs.Length)
                 {
-                    Glyph p = t.Glyphs[i - 1];
-                    double gap = (t.Glyphs[i].X - p.X - p.Adv) * sign * k;
-                    if (IsNext(gap, p.Char.Text, p.Adv * sign * k, em) || IsMark(t.Glyphs[i].Char.Text)) continue;
+                    Glyph p = t.Glyphs[i - 1], w = t.Glyphs[word];
+                    double next = (p.X + p.Adv) * sign, x = t.Glyphs[0].X;
+                    ahead = IsMark(p.Char.Text) ? Math.Max(ahead, next) : next;
+                    double gap = (t.Glyphs[i].X * sign - ahead) * k;
+                    bool space = IsSpace(t.Glyphs[i].Char.Text), cell = !space && word >= from
+                        && IsCell(rules, first, u, n, size, em, (w.X - x + w.W) * sign * k, (t.Glyphs[i].X - x) * sign * k);
+                    if (!space) word = i;
+                    if (IsCut(cuts, t, i)) cell = true;
+                    if ((!cell && IsNext(gap, p.Char.Text, p.Adv * sign * k, em)) || IsMark(t.Glyphs[i].Char.Text)) continue;
                 }
                 TextLine l = new TextLine
                 {
@@ -196,18 +221,30 @@ namespace SuaPdf.Core
                     Size = size,
                     Em = em,
                     Vertical = vert,
-                    Origin = (t.Shift(t.Glyphs[from].X) * Matrix.Translate(0, vert ? 0 : s.Ts) * m).Apply(0, 0)
+                    Origin = Start(t, from, m)
                 };
                 double x0 = t.Glyphs[from].X;
                 for (int g = from; g < i; g++)
                 {
                     Glyph gl = t.Glyphs[g];
-                    double a = (gl.X - x0) * sign * k;
-                    l.Glyphs.Add(new LineGlyph { Op = t, Index = g, S0 = a, S1 = a + gl.W * sign * k, Next = a + gl.Adv * sign * k });
+                    double a = (gl.X - x0) * sign * k, next = a + gl.Adv * sign * k;
+                    if (g > from && IsMark(gl.Char.Text)) next = Math.Max(next, l.Glyphs[g - from - 1].Next);
+                    l.Glyphs.Add(new LineGlyph { Op = t, Index = g, S0 = a, S1 = a + gl.W * sign * k, Next = next });
                 }
                 yield return l;
                 from = i;
             }
+        }
+
+        private static PointD Start(TextOp t, int glyph, Matrix m)
+        {
+            return (t.Shift(t.Glyphs[glyph].X) * Matrix.Translate(0, t.State.Font.Vertical ? 0 : t.State.Ts) * m).Apply(0, 0);
+        }
+
+        /// <summary>True when a drawn line stands between the end of one word and the start of the next.</summary>
+        private static bool IsCell(Rules rules, PointD origin, PointD u, PointD n, double size, double em, double end, double start)
+        {
+            return start - end > CellGap * em && rules.Between(origin, u, n, size, end - 0.05 * em, start + 0.05 * em);
         }
 
         /// <summary>
@@ -226,6 +263,16 @@ namespace SuaPdf.Core
             return c == UnicodeCategory.NonSpacingMark || c == UnicodeCategory.EnclosingMark;
         }
 
+        /// <summary>Any space, also the one that keeps two words together and the wide one between Japanese characters.</summary>
+        internal static bool IsSpace(string s) { return s.Length > 0 && char.IsWhiteSpace(s[0]); }
+
+        /// <summary>Chinese and Japanese are written without spaces between words.</summary>
+        private static bool IsIdeograph(string s)
+        {
+            char c = s.Length == 0 ? ' ' : s[0];
+            return (c >= 0x3040 && c <= 0x30FF) || (c >= 0x3400 && c <= 0x9FFF) || (c >= 0xF900 && c <= 0xFAFF);
+        }
+
         private static bool SameDirection(TextLine a, TextLine b)
         {
             return a.Container == b.Container && a.Vertical == b.Vertical && a.U.Dot(b.U) > 0.9998 && a.N.Dot(b.N) > 0.9
@@ -237,30 +284,37 @@ namespace SuaPdf.Core
             return (b.Origin - a.Origin).Dot(a.U) - a.Glyphs[a.Glyphs.Count - 1].Next;
         }
 
-        private static bool CanFollow(TextLine a, TextLine b)
+        private static bool CanFollow(TextLine a, TextLine b, Rules rules, Dictionary<TextOp, HashSet<int>> cuts)
         {
-            if (!SameDirection(a, b)) return false;
+            if (!SameDirection(a, b) || IsCut(cuts, b.Glyphs[0].Op, b.Glyphs[0].Index)) return false;
             if (Math.Abs((b.Origin - a.Origin).Dot(a.N)) > MaxBaselineShift * Math.Min(a.Size, b.Size)) return false;
             double em = Math.Max(a.Em, b.Em), gap = GapBetween(a, b);
             LineGlyph last = a.Glyphs[a.Glyphs.Count - 1];
-            return IsNext(gap, last.Char.Text, last.Next - last.S0, em) || (IsMark(b.Glyphs[0].Char.Text) && gap > -1.2 * em && gap < 0);
+            if (IsMark(b.Glyphs[0].Char.Text) && gap > -1.2 * em && gap < 0) return true;
+            if (!IsNext(gap, last.Char.Text, last.Next - last.S0, em)) return false;
+            int end = a.Glyphs.FindLastIndex(NoSpace), start = b.Glyphs.FindIndex(NoSpace);
+            return end < 0 || start < 0 || !IsCell(rules, a.Origin, a.U, a.N, Math.Min(a.Size, b.Size), em, a.Glyphs[end].S1, (b.Origin - a.Origin).Dot(a.U) + b.Glyphs[start].S0);
         }
+
+        private static bool NoSpace(LineGlyph g) { return !IsSpace(g.Char.Text); }
 
         private static void Append(TextLine a, TextLine b)
         {
-            double shift = (b.Origin - a.Origin).Dot(a.U);
+            double shift = (b.Origin - a.Origin).Dot(a.U), ahead = a.Glyphs[a.Glyphs.Count - 1].Next;
+            bool marks = true;
             foreach (LineGlyph g in b.Glyphs)
             {
                 LineGlyph c = g;
                 c.S0 += shift;
                 c.S1 += shift;
                 c.Next += shift;
+                if (marks &= IsMark(c.Char.Text)) c.Next = ahead = Math.Max(ahead, c.Next);
                 a.Glyphs.Add(c);
             }
         }
 
         /// <summary>Second pass for files that do not write a line from left to right in one go.</summary>
-        private static List<TextLine> JoinScattered(List<TextLine> lines)
+        private static List<TextLine> JoinScattered(List<TextLine> lines, Rules rules, Dictionary<TextOp, HashSet<int>> cuts)
         {
             int n = lines.Count;
             if (n < 2 || n > 6000) return lines;
@@ -280,7 +334,7 @@ namespace SuaPdf.Core
                     if (i == j) continue;
                     TextLine a = lines[i], b = lines[j];
                     double dy = (b.Origin - a.Origin).Dot(a.N);
-                    if (dy > a.Size || dy < -a.Size || !CanFollow(a, b)) continue;
+                    if (dy > a.Size || dy < -a.Size || !CanFollow(a, b, rules, cuts)) continue;
                     double gap = Math.Abs(GapBetween(a, b));
                     if (gap >= bestGap) continue;
                     best = j;
@@ -361,6 +415,7 @@ namespace SuaPdf.Core
             gaps.Sort();
             double usual = gaps.Count >= 4 ? Math.Max(0, gaps[gaps.Count / 2]) : 0;
             if (usual > 0.6 * l.Em) usual = 0;
+            bool tight = l.Glyphs.TrueForAll(NoSpace);
 
             StringBuilder text = new StringBuilder();
             for (int i = 0; i < l.Glyphs.Count; i++)
@@ -381,7 +436,8 @@ namespace SuaPdf.Core
                         continue;
                     }
                     double end = l.Glyphs[i - 1].Next, gap = g.S0 - end;
-                    if (gap - usual > SpaceGap * Math.Max(l.Em, 1e-9) && t != " " && p.Text != " ")
+                    double space = IsIdeograph(t) && IsIdeograph(p.Text) ? IdeographGap : tight && !(t == "." && p.Text == ".") ? TightGap : SpaceGap;
+                    if (gap - usual > space * Math.Max(l.Em, 1e-9) && !IsSpace(t) && !IsSpace(p.Text))
                     {
                         l.Clusters.Add(new Cluster { Text = " ", First = i, Count = 0, S0 = end, S1 = g.S0 });
                         text.Append(' ');

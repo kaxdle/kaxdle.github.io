@@ -51,9 +51,23 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Expand-Archive out\SuaPDF.zip out\app
           Get-ChildItem out\csc, out\app\SuaPDF -File | Get-FileHash | Format-Table Hash, Path -AutoSize | Out-String -Width 200
+          dotnet --version
+          # The program that is tried out below, for whoever can read this log but not fetch the artifact.
+          $data = [IO.File]::ReadAllBytes("$pwd\out\app\SuaPDF\SuaPDF.exe")
+          $packed = New-Object IO.MemoryStream
+          $gzip = New-Object IO.Compression.GZipStream $packed, ([IO.Compression.CompressionMode]::Compress)
+          $gzip.Write($data, 0, $data.Length)
+          $gzip.Close()
+          $text = [Convert]::ToBase64String($packed.ToArray())
+          "FILE SuaPDF.exe.gz $($packed.ToArray().Length)"
+          for ($i = 0; $i -lt $text.Length; $i += 3000) { 'P64 ' + $text.Substring($i, [Math]::Min(3000, $text.Length - $i)) }
 
       - name: Core tests
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\core.ps1 -Tests out\csc\Tests.exe -Samples tests\samples -Out out\core
+
+      - name: Files printed on this Windows, with its own fonts
+        if: success() || failure()
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\printed.ps1 -Tests out\csc\Tests.exe -Out out\printed -Pictures out\ui
 
       - name: Defender as on a PC at home
         if: success() || failure()
@@ -65,7 +79,7 @@ jobs:
 
       - name: Mouse and keyboard, with Defender watching
         if: success() || failure()
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\ui.ps1 -Exe out\app\SuaPDF\SuaPDF.exe -Samples tests\samples -Out out\ui -Tests out\csc\Tests.exe -Other out\csc\SuaPDF.exe
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\ui.ps1 -Exe out\app\SuaPDF\SuaPDF.exe -Samples tests\samples -Out out\ui -Tests out\csc\Tests.exe -Other out\csc\SuaPDF.exe -Printed out\printed
 
       - name: Defender scan
         if: always()
@@ -78,4 +92,5 @@ jobs:
           path: |
             sua-pdf/out/SuaPDF.zip
             sua-pdf/out/core
+            sua-pdf/out/printed
             sua-pdf/out/ui

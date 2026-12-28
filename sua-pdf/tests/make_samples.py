@@ -179,6 +179,96 @@ def page_rotation():
     c.save()
 
 
+def columns():
+    """Words that stand close together in different columns or cells, and wide gaps inside of one line. bang-cot.txt holds
+    the lines that have to be read."""
+    c = new("bang-cot.pdf", (440, 640))
+    seen = []
+    width = lambda t, f, z: pdfmetrics.stringWidth(t, f, z)
+
+    def words(x, y, text, font="Serif", size=10.0, gap=None, right=None):
+        """Every word on its own, as TeX and many others do, justified up to the right edge or with a fixed gap."""
+        w = text.split(" ")
+        if right is not None:
+            gap = (right - x - sum(width(t, font, size) for t in w)) / (len(w) - 1)
+        c.setFont(font, size)
+        for t in w:
+            c.drawString(x, y, t)
+            x += width(t, font, size) + gap
+        seen.append(text)
+
+    def column(x, y, text, right):
+        line = []
+        for t in text.split(" ") + [None]:
+            if t is None:
+                words(x, y, " ".join(line), gap=2.5)
+            elif width(" ".join(line + [t]), "Serif", 10) > right - x:
+                words(x, y, " ".join(line), right=right)
+                line, y = [t], y - 13
+            else:
+                line.append(t)
+
+    # two columns of text, one em apart like in LaTeX
+    column(40, 600, "Bên mua đồng ý mua và bên bán đồng ý bán số hàng hoá ghi trong bảng dưới đây với giá đã gồm thuế, giao tại kho của bên mua trong "
+           "vòng mười ngày kể từ ngày ký hợp đồng. Hai bên cùng kiểm đếm hàng trước khi ký biên bản nhận, ghi rõ số lượng còn thiếu và ngày giao bù.", 185)
+    column(194.9, 600, "Tiền hàng trả làm hai lần, lần đầu một nửa ngay khi ký, phần còn lại trả trong bảy ngày sau khi nhận đủ hàng và hoá đơn. Trả chậm "
+           "thì tính thêm lãi theo mức ngân hàng công bố tại ngày trả tiền. Hợp đồng lập thành hai bản, mỗi bên giữ một bản có giá trị như nhau.", 340)
+
+    # a table with lines: the text fills its cells up to three points from the line
+    size, y = 12, 450
+    rows = [("1", "Máy in laser", "Cái", "3.250.000"), ("2", "Giấy in khổ lớn", "Thùng", "75.000"), ("3", "Mực in", "Hộp", "1.200.000")]
+    edges = [40, 52.5, 142, 182, 243]
+    for r in rows:
+        for k, t in enumerate(r):
+            seen.append(t)
+            c.setFont("Sans", size)
+            if k % 2:
+                c.drawString(edges[k] + 3, y, t)
+            else:
+                c.drawRightString(edges[k + 1] - 3, y, t)
+        y -= 18
+    c.setLineWidth(0.5)
+    for i in range(4):
+        c.line(edges[0], 464 - i * 18, edges[-1], 464 - i * 18)
+    for x in edges:
+        c.line(x, 464, x, 410)
+
+    # a table without lines
+    y = 380
+    for a, b in (("80.0", "149.12"), ("61.4", "114.43"), ("49.8", "92.846"), ("41.9", "78.102")):
+        c.setFont("Sans", 12)
+        c.drawRightString(80, y, a)
+        c.drawString(88, y, b)
+        seen += [a, b]
+        y -= 16
+
+    # items whose bullet or number belongs to the line
+    for i, (a, b) in enumerate((("•", "Giao hàng đúng hẹn"), ("•", "Bảo hành một năm"), ("•", "Đổi trả trong tuần"), ("[1]", "Luật Thương mại"), ("[2]", "Bộ luật Dân sự"), ("[3]", "Luật Kế toán"))):
+        c.setFont("Serif", 12)
+        c.drawString(40, 300 - i * 16, a)
+        c.drawString(63 if i > 2 else 52, 300 - i * 16, b)
+        seen.append(a + " " + b)
+
+    # a line set very tight, and one set very wide between others
+    words(40, 190, "Dòng này xếp rất khít để vừa một hàng", gap=1.65)
+    words(40, 170, "Những dòng ở trên và ở dưới bình thường nhưng riêng", right=280)
+    words(40, 157, "dòng này giãn rất rộng ra cho vừa khít", right=248)
+    words(40, 144, "rồi dòng cuối lại bình thường như chưa có gì xảy ra", right=280)
+
+    # accents of their own, drawn back over the letter
+    x = 40
+    c.setFont("Serif", 14)
+    for part, mark in (("Chữ vi", None), ("ê", "\u0301"), ("t b", None), ("ă", "\u0300"), ("ng d", None), ("â", "\u0301"), ("u r", None), ("ơ", "\u0300"), ("i", None)):
+        c.drawString(x, 110, part)
+        x += width(part, "Serif", 14)
+        if mark:
+            c.drawString(x - 2.5, 110, mark)
+    seen.append("Chữ viết bằng dấu rời")
+    c.save()
+    with open(os.path.join(OUT, "bang-cot.txt"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(seen) + "\n")
+
+
 def qpdf(*args):
     r = subprocess.run(["qpdf"] + list(args))
     if r.returncode not in (0, 3):
@@ -207,6 +297,7 @@ if __name__ == "__main__":
     operators()
     annotations()
     page_rotation()
+    columns()
     variants()
     for n in sorted(os.listdir(OUT)):
         print("%8d %s" % (os.path.getsize(os.path.join(OUT, n)), n))

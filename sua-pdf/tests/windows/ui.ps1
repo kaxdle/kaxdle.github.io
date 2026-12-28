@@ -1,6 +1,6 @@
 ﻿# Drives the program with mouse and keyboard on a real Windows desktop and takes pictures of it.
-# usage: powershell -File ui.ps1 -Exe SuaPDF.exe -Samples tests\samples -Out DIR -Tests Tests.exe [-Other BUILT-BY-CSC.exe]
-param([string]$Exe, [string]$Samples, [string]$Out, [string]$Tests, [string]$Other)
+# usage: powershell -File ui.ps1 -Exe SuaPDF.exe -Samples tests\samples -Out DIR -Tests Tests.exe [-Other BUILT-BY-CSC.exe] [-Printed DIR]
+param([string]$Exe, [string]$Samples, [string]$Out, [string]$Tests, [string]$Other, [string]$Printed)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type -ReferencedAssemblies System.Drawing, System.Windows.Forms -TypeDefinition @'
@@ -308,7 +308,10 @@ $n = 0; $p = $null; $file = ''; $failed = 0; $pageWidth = 595.3; $pageHeight = 8
 
 function Start-App([string]$sample, [string]$as, [double]$width = 420, [double]$height = 595, [string]$program = $Exe, [string]$folder = $Out) {
     $script:file = ''; $script:pageWidth = $width; $script:pageHeight = $height
-    if ($sample) { $script:file = Join-Path (Resolve-Path $folder).Path $as; Copy-Item (Join-Path $Samples $sample) $script:file -Force }
+    if ($sample) {
+        $script:file = Join-Path (Resolve-Path $folder).Path $as
+        Copy-Item $(if ([IO.Path]::IsPathRooted($sample)) { $sample } else { Join-Path $Samples $sample }) $script:file -Force
+    }
     $clock = [Diagnostics.Stopwatch]::StartNew()
     # Not through the shell, which would first ask about files from the internet.
     $start = New-Object Diagnostics.ProcessStartInfo (Resolve-Path $program).Path, $(if ($file) { "`"$file`"" } else { '' })
@@ -328,6 +331,14 @@ function At([double]$x, [double]$y) {
 }
 function Click-Page([double]$x, [double]$y) { $a = At $x $y; [Ui]::Click($a[0], $a[1]) }
 function Drag-Page([double]$x, [double]$y, [double]$tx, [double]$ty) { $a = At $x $y; $b = At $tx $ty; [Ui]::Drag($a[0], $a[1], $b[0], $b[1]) }
+# Clicks the line with this text in it, some points after its start, wherever it is on the page.
+function Click-Line([string]$text, [double]$after = 25) {
+    $line = & $Tests dump $file | Where-Object { $_.Contains($text) } | Select-Object -First 1
+    if ("$line" -notmatch '\(([\d.-]+), ([\d.-]+)\)\s+([\d.-]+)deg') { throw "There is no line '$text'" }
+    $x = [double]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture); $y = [double]::Parse($Matches[2], [Globalization.CultureInfo]::InvariantCulture)
+    $turn = [double]::Parse($Matches[3], [Globalization.CultureInfo]::InvariantCulture) * [Math]::PI / 180
+    Click-Page ($x + $after * [Math]::Cos($turn) - 4 * [Math]::Sin($turn)) ($y + $after * [Math]::Sin($turn) + 4 * [Math]::Cos($turn))
+}
 function Retype([string]$text) { [Ui]::Press($CTRL, 0x41); [Ui]::Type($text) }
 function Shot([string]$name, [bool]$screen = $false) {
     $script:n++
@@ -537,6 +548,38 @@ Try-Part 'open' {
     Start-Sleep -Milliseconds 700
     Shot 'open-done'
     Stop-App
+}
+# A file that the browser of Windows made, with the real fonts of Windows.
+Try-Part 'printed from the browser' {
+    $pdf = if ($Printed) { Get-ChildItem $Printed -Filter *.pdf | Where-Object { 'msedge', 'chrome' -contains $_.BaseName } | Select-Object -Last 1 }
+    if (-not $pdf) { throw 'There is no such file' }
+    Start-App $pdf.FullName 'trinh-duyet.pdf' 595.3 841.9
+    Click-Line 'viết bằng Times New Roman'
+    [Ui]::See('Máy có font này')
+    [Ui]::Press($END)
+    [Ui]::Type(' - sửa lần 3: Nguyễn Thuỵ Kỹ, Ỷ Ẵ')
+    Shot 'browser-typed'
+    [Ui]::Press($ENTER)
+    Click-Line 'viết bằng Calibri'
+    [Ui]::Press($END)
+    [Ui]::Type(' ẵẳẫỡỗỹỷỵ')
+    [Ui]::Press($ENTER)
+    Click-Line 'ĐÃ THANH TOÁN'
+    Retype 'CHƯA ĐỦ TIỀN'
+    Shot 'browser-stamp'
+    [Ui]::Press($ENTER)
+    # The words below the white box are only to be seen with the layers made faint.
+    [Ui]::Press($CTRL, 0x48)
+    Click-Line 'bị khung trắng che mất'
+    [Ui]::Press($END)
+    [Ui]::Type(' nhưng sửa được')
+    Shot 'browser-below'
+    [Ui]::Press($ENTER)
+    [Ui]::Press($CTRL, 0x48)
+    Save-App
+    Shot 'browser-saved'
+    Stop-App
+    Expect 'sửa lần 3: Nguyễn Thuỵ Kỹ, Ỷ Ẵ', 'ẵẳẫỡỗỹỷỵ', 'CHƯA ĐỦ TIỀN', '-ĐÃ THANH TOÁN', 'bị khung trắng che mất nhưng sửa được'
 }
 # A file is dragged out of a real folder window.
 Try-Part 'drop' {

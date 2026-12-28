@@ -97,6 +97,10 @@ namespace SuaPdf.Tests
                         return SessionChecks.Run(args[1], args.Length > 2 ? int.Parse(args[2]) : 2);
                     case "ink":
                         return InkChecks.Run(args[1], args.Length > 2 ? int.Parse(args[2]) : 2, new[] { 1.13, 1.6, 2.4 });
+                    case "lines":
+                        return Lines(args[1], args[2]);
+                    case "letters":
+                        return FontChecks.Run(args[1], args.Length > 2 ? int.Parse(args[2]) : 0, args.Length > 3 ? args[3] : null);
                     case "rewrite":
                         return Checks.Rewrite(args[1], args.Length > 2 ? int.Parse(args[2]) : 3, true);
                 }
@@ -211,6 +215,24 @@ namespace SuaPdf.Tests
             for (; c != null; c = c.Parent)
                 if (c.Kind == ContainerKind.Annotation) return true;
             return false;
+        }
+
+        /// <summary>Compares the lines of all pages with those in a text file, in any order.</summary>
+        private static int Lines(string file, string list)
+        {
+            PdfDocument d = Checks.Load(file);
+            List<string> wanted = new List<string>(File.ReadAllText(list, Encoding.UTF8).Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries));
+            int bad = 0, all = wanted.Count;
+            foreach (PdfPage p in d.Pages)
+                foreach (TextLine l in PageParser.Parse(d, p).Lines)
+                {
+                    if (wanted.Remove(l.Text)) continue;
+                    bad++;
+                    Console.WriteLine("read, but not in the list: " + l.Text);
+                }
+            foreach (string s in wanted) Console.WriteLine("not read: " + s);
+            Console.WriteLine("{0}: {1} lines, {2} problems", Path.GetFileName(file), all, bad + wanted.Count);
+            return bad + wanted.Count == 0 ? 0 : 1;
         }
 
         private static int Dump(string[] args)

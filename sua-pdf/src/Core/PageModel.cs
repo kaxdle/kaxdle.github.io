@@ -372,6 +372,7 @@ namespace SuaPdf.Core
         public readonly List<TextOp> Texts = new List<TextOp>();
         public readonly List<ShapeItem> Shapes = new List<ShapeItem>();
         public List<TextLine> Lines = new List<TextLine>();
+        internal readonly Rules Rules = new Rules();
 
         private readonly Dictionary<PdfFont, List<DocFont>> sisters = new Dictionary<PdfFont, List<DocFont>>();
         private readonly Dictionary<PdfFont, DocFont> docFonts = new Dictionary<PdfFont, DocFont>();

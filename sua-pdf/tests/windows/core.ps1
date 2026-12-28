@@ -14,6 +14,8 @@ foreach ($f in Get-ChildItem $Samples -Filter *.pdf) {
     }
 }
 $env:PASSWORD = ''
+& $Tests lines (Join-Path $Samples 'bang-cot.pdf') (Join-Path $Samples 'bang-cot.txt')
+if ($LASTEXITCODE -ne 0) { $bad++ }
 & $Tests ink (Join-Path $Samples 'hop-dong.pdf') | Select-Object -Last 1
 if ($LASTEXITCODE -ne 0) { $bad++ }
 & $Tests fonts (Join-Path $Samples 'hop-dong.pdf')

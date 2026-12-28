@@ -744,6 +744,7 @@ namespace SuaPdf.Core
                     it.Opaque = fill && gs.OpaqueFill && (it.Outline != null || simpleRect);
                     it.Bounds = b;
                     Add(it, pathStart, e);
+                    if (!it.Hidden) model.Rules.AddPath(pts, subs, stroke, gs.Clip);
                 }
                 EndPath(e);
             }
