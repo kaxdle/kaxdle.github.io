@@ -29,6 +29,10 @@ public static class Ui
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
     [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint n, INPUT[] i, int size);
 
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint action, int a, IntPtr b, uint how);
+    [DllImport("user32.dll")] static extern int GetDpiForWindow(IntPtr h);
+
     delegate bool Visit(IntPtr h, IntPtr x);
     [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr h, Visit v, IntPtr x);
     [DllImport("user32.dll")] static extern bool EnumWindows(Visit v, IntPtr x);
@@ -162,6 +166,20 @@ public static class Ui
         if (ms > 0) Late.Add("'" + text + "' " + ms + " ms");
         return r;
     }
+
+    /// <summary>
+    /// Shows everything larger, by so many steps of 25%, for programs that start from now on. Places are dots of the
+    /// screen from here on; Windows no longer pretends to this script that nothing was enlarged.
+    /// </summary>
+    public static void Enlarge(int steps)
+    {
+        SetThreadDpiAwarenessContext(new IntPtr(-4));
+        SystemParametersInfo(0x9F, steps, IntPtr.Zero, 1);
+        Thread.Sleep(3000);
+    }
+
+    /// <summary>Dots per inch that the program goes by; 96 when nothing is enlarged.</summary>
+    public static int Dpi() { return GetDpiForWindow(Window); }
 
     public static string Arrange(IntPtr h, int w, int hh)
     {
@@ -326,7 +344,7 @@ public static class Ui
 New-Item -ItemType Directory -Force $Out | Out-Null
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $CTRL = 0x11; $SHIFT = 0x10; $ALT = 0x12; $ENTER = 0x0D; $ESC = 0x1B; $END = 0x23; $DOWN = 0x28; $TAB = 0x09
-$n = 0; $p = $null; $file = ''; $failed = 0; $pageWidth = 595.3; $pageHeight = 841.9
+$n = 0; $p = $null; $file = ''; $failed = 0; $pageWidth = 595.3; $pageHeight = 841.9; $zoom = 1; $tall = 725
 
 function Start-App([string]$sample, [string]$as, [double]$width = 420, [double]$height = 595, [string]$program = $Exe, [string]$folder = $Out) {
     $script:file = ''; $script:pageWidth = $width; $script:pageHeight = $height
@@ -342,19 +360,19 @@ function Start-App([string]$sample, [string]$as, [double]$width = 420, [double]$
     for ($i = 0; $i -lt 600 -and $p.MainWindowHandle -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 100; $p.Refresh() }
     $ready = $clock.ElapsedMilliseconds
     Start-Sleep -Milliseconds 1200
-    $size = [Ui]::Arrange($p.MainWindowHandle, 1008, 725)
+    $size = [Ui]::Arrange($p.MainWindowHandle, 1008 * $zoom, $tall * $zoom)
     $p.Refresh()
     "{0}: window after {1} ms, client {2}, title '{3}', {4:N0} MB" -f $as, $ready, $size, $p.MainWindowTitle, ($p.WorkingSet64 / 1MB)
 }
 # Places on the page are given in points from its lower left corner, as in the file; the page fills the width.
 function At([double]$x, [double]$y) {
-    $k = 671 / $pageWidth
-    [int](14 + $x * $k), [int](60 + ($pageHeight - $y) * $k)
+    $k = 671 * $zoom / $pageWidth
+    [int](14 * $zoom + $x * $k), [int](60 * $zoom + ($pageHeight - $y) * $k)
 }
 function Click-Page([double]$x, [double]$y) {
     $a = At $x $y
     # Below the window there is the taskbar of Windows with its search box.
-    if ($a[0] -lt 14 -or $a[0] -gt 685 -or $a[1] -lt 50 -or $a[1] -gt 690) { throw "The point $x, $y of the page is not in sight" }
+    if ($a[0] -lt 14 * $zoom -or $a[0] -gt 685 * $zoom -or $a[1] -lt 50 * $zoom -or $a[1] -gt ($tall - 35) * $zoom) { throw "The point $x, $y of the page is not in sight" }
     [Ui]::Click($a[0], $a[1])
 }
 function Drag-Page([double]$x, [double]$y, [double]$tx, [double]$ty) { $a = At $x $y; $b = At $tx $ty; [Ui]::Drag($a[0], $a[1], $b[0], $b[1]) }
@@ -731,6 +749,50 @@ Try-Part 'protected folder' {
     Stop-App
 }
 Set-MpPreference -EnableControlledFolderAccess Disabled -ErrorAction SilentlyContinue
+# Most laptops show everything enlarged.
+foreach ($percent in 125, 150) {
+    Try-Part "enlarged to $percent" {
+        if ($percent -eq 125) { Set-DisplayResolution -Width 1920 -Height 1080 -Force; Start-Sleep -Seconds 2 }
+        [Ui]::Enlarge(($percent - 100) / 25)
+        $script:zoom = $percent / 100; $script:tall = 640
+        Start-App '' "enlarged-$percent"
+        "  $([Ui]::Dpi()) dots per inch"
+        if ([Ui]::Dpi() -ne 96 * $zoom) { throw 'The program does not see that the screen is enlarged' }
+        Shot "enlarged-$percent-welcome"
+        Stop-App
+        Start-App 'hop-dong.pdf' "phong-to-$percent.pdf" 595.3 841.9
+        Click-Page 150 541
+        [Ui]::Press($END)
+        [Ui]::Type(' và bà Trần Thị Bưởi, số 5 ngõ Hoàng Quốc Việt')
+        [Ui]::Button('Màu')
+        Shot "enlarged-$percent-typed"
+        [Ui]::Press($ESC)
+        [Ui]::Press($CTRL, 0x53)
+        Shot "enlarged-$percent-question"
+        [Ui]::Button('Ghi đè')
+        Start-Sleep -Milliseconds 700
+        [Ui]::See('Đã lưu ')
+        Stop-App
+        Expect 'Nguyễn Văn An và bà Trần Thị Bưởi, số 5 ngõ Hoàng Quốc Việt'
+        Start-App 'duoi-overlay.pdf' "phong-to-lop-phu-$percent.pdf"
+        Click-Page 100 445
+        Click-Page 100 445
+        Retype 'Đã sửa chữ dưới tấm ảnh'
+        Shot "enlarged-$percent-below"
+        [Ui]::Press($ENTER)
+        Save-App
+        Stop-App
+        Expect 'Đã sửa chữ dưới tấm ảnh', '-Chữ nằm dưới một tấm ảnh'
+        Start-App 'mahoa-aes256.pdf' "phong-to-mat-khau-$percent.pdf"
+        Shot "enlarged-$percent-password"
+        [Ui]::Type('mo')
+        [Ui]::Press($ENTER)
+        Start-Sleep -Milliseconds 700
+        Shot "enlarged-$percent-opened"
+        Stop-App
+    }
+}
+[Ui]::Enlarge(0)
 Write-Shots
 "$failed problems"
 exit [Math]::Min($failed, 1)
