@@ -24,6 +24,8 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net46" Version="1.0.3" PrivateAssets="all" />
+    <!-- Always the same compiler, so that the same sources give the same file, byte for byte, on every computer. -->
+    <PackageReference Include="Microsoft.Net.Compilers.Toolset" Version="4.8.0" PrivateAssets="all" />
     <Reference Include="System.Drawing" />
     <Reference Include="System.Windows.Forms" />
     <EmbeddedResource Include="Data/fontdata.txt" LogicalName="fontdata.txt" />

@@ -1094,7 +1094,8 @@ namespace SuaPdf.UI
                 if (f.Font != t.Font && f.Font.Name.Length > 0 && !list.Exists(delegate(FontChoice x) { return x.Name == f.Font.Name; })) list.Add(new FontChoice { Name = f.Font.Name, Own = f, Note = "trong file" });
             AddFamilies(list);
             FontFace same = lib.FindSame(t.Font), near = same == null ? lib.FindSimilar(t.Font, "a") : null;
-            string note = same != null ? "Máy có font này, gõ thêm chữ gì cũng khớp."
+            string note = same != null && FontLibrary.IsCalled(same, t.Font) ? "Máy có font này, gõ thêm chữ gì cũng khớp."
+                : same != null ? "Máy không có font này nhưng có " + same + " cùng khuôn. Chữ nào trong file chưa có hình sẽ lấy từ đó."
                 : near == null ? "" : "Máy không có font này. Chữ nào trong file chưa có hình sẽ mượn " + near + ".";
             side.SetFonts(list, note);
             side.BoldButton.On = t.Font.Bold;

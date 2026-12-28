@@ -10,6 +10,7 @@ Lần đầu mở, Windows có thể hiện bảng xanh "Windows protected your 
 Bấm "More info" rồi "Run anyway". Đây là nhắc nhở cho mọi chương trình ít người dùng, không phải báo có virus.
 Muốn bảng này không hiện: trước khi giải nén, bấm chuột phải vào file zip, chọn Properties, đánh dấu Unblock, bấm OK.
 Riêng Windows 11 đang bật "Smart App Control" thì chặn hẳn mọi chương trình chưa ký số.
+Lần đầu mở có thể mất tới 10 giây vì Windows kiểm tra file mới. Các lần sau mở ngay.
 
 Sửa chữ
 -------
@@ -18,7 +19,8 @@ Sửa chữ
 - Kéo dòng chữ để di chuyển, kéo góc để đổi cỡ, kéo nút tròn để xoay. Giữ Alt để không hít vào hàng lối.
 - Chữ chéo, chữ xoay sửa y như chữ thường.
 - Kéo chuột trên chỗ trống để chọn nhiều dòng, hoặc giữ Ctrl rồi bấm từng dòng.
-- Bảng bên phải đổi font, cỡ, màu, độ đậm, góc xoay. "Giữ nguyên" chọn mép nào đứng yên khi chữ dài ra.
+- Bảng bên phải đổi font, cỡ, màu, độ đậm, góc xoay. Mở danh sách font rồi gõ tên để tìm.
+- "Giữ nguyên" chọn mép nào đứng yên khi chữ dài ra.
   Để ở nút đầu tiên thì chương trình tự nhận ra dòng canh trái, giữa, phải hay đều hai bên.
 
 Lớp phủ và chữ nằm dưới

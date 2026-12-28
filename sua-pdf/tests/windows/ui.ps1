@@ -253,62 +253,46 @@ public static class Ui
         Thread.Sleep(400);
     }
 
-    /// <summary>Drags a file out of another window and drops it on the program, as one does from a folder.</summary>
-    public static string Drop(string file, int x, int y)
+    /// <summary>Pushes the program aside and puts a folder window next to it, so that both can be seen.</summary>
+    public static void Beside(IntPtr folder)
     {
-        System.Windows.Forms.Form f = null;
-        string done = "nothing";
-        ManualResetEvent ready = new ManualResetEvent(false);
-        Thread t = new Thread(delegate()
-        {
-            f = new System.Windows.Forms.Form { StartPosition = System.Windows.Forms.FormStartPosition.Manual, Bounds = new Rectangle(760, 540, 200, 150), TopMost = true, ShowInTaskbar = false, Text = "drag from here" };
-            f.MouseDown += delegate
-            {
-                System.Windows.Forms.DataObject d = new System.Windows.Forms.DataObject(System.Windows.Forms.DataFormats.FileDrop, new[] { file });
-                done = f.DoDragDrop(d, System.Windows.Forms.DragDropEffects.Copy | System.Windows.Forms.DragDropEffects.Move | System.Windows.Forms.DragDropEffects.Link).ToString();
-            };
-            f.Shown += delegate { ready.Set(); };
-            System.Windows.Forms.Application.Run(f);
-        });
-        t.SetApartmentState(ApartmentState.STA);
-        t.Start();
-        ready.WaitOne(8000);
-        // This script was started without a window, and Windows then hides the first one that it opens. It also stays below
-        // the program, unless told otherwise.
-        f.Invoke((System.Windows.Forms.MethodInvoker)delegate { f.Hide(); f.Show(); SetWindowPos(f.Handle, new IntPtr(-1), 0, 0, 0, 0, 0x53); });
-        Thread.Sleep(500);
-        Point to = At(x, y);
-        SetCursorPos(860, 640);
+        RECT a;
+        GetWindowRect(Window, out a);
+        SetWindowPos(Window, new IntPtr(-2), 500 - (a.R - a.L), 0, 0, 0, 0x11);
+        SetWindowPos(folder, new IntPtr(-1), 500, 40, 510, 420, 0x40);
+        Thread.Sleep(1000);
+    }
+
+    /// <summary>Drags what is at the first place on the screen to the second one.</summary>
+    public static void Bring(int x, int y, int tx, int ty)
+    {
+        SetCursorPos(x, y);
         Mouse(1, 0);
-        Thread.Sleep(200);
-        string over = TextOf(WindowFromPoint(new Point(860, 640)));
-        if (over != "drag from here")
-        {
-            f.BeginInvoke((System.Windows.Forms.MethodInvoker)delegate { f.Close(); });
-            throw new Exception("The window to drag from is not there but '" + over + "'");
-        }
+        Thread.Sleep(300);
         Mouse(2, 0);
         Thread.Sleep(300);
-        for (int i = 1; i <= 10; i++)
+        for (int i = 1; i <= 20; i++)
         {
-            SetCursorPos(860 + (to.X - 860) * i / 10, 640 + (to.Y - 640) * i / 10);
+            SetCursorPos(x + (tx - x) * i / 20, y + (ty - y) * i / 20);
             Mouse(1, 0);
-            Thread.Sleep(60);
+            Thread.Sleep(50);
         }
-        Thread.Sleep(300);
+        Thread.Sleep(400);
         Mouse(4, 0);
-        Thread.Sleep(1200);
-        f.Invoke((System.Windows.Forms.MethodInvoker)delegate { f.Close(); });
-        t.Join(3000);
-        return "  dropped: " + done;
+        Thread.Sleep(1500);
     }
 
     public static void Close() { PostMessage(Window, 0x10, IntPtr.Zero, IntPtr.Zero); Thread.Sleep(800); }
 
-    public static void Shot(string file)
+    public static void Shot(string file, bool screen)
     {
         RECT a;
         GetWindowRect(Window, out a);
+        if (screen)
+        {
+            Rectangle all = System.Windows.Forms.Screen.PrimaryScreen.Bounds;
+            a = new RECT { R = all.Width, B = all.Height };
+        }
         using (Bitmap b = new Bitmap(a.R - a.L, a.B - a.T))
         {
             using (Graphics g = Graphics.FromImage(b)) g.CopyFromScreen(a.L, a.T, 0, 0, b.Size);
@@ -345,9 +329,9 @@ function At([double]$x, [double]$y) {
 function Click-Page([double]$x, [double]$y) { $a = At $x $y; [Ui]::Click($a[0], $a[1]) }
 function Drag-Page([double]$x, [double]$y, [double]$tx, [double]$ty) { $a = At $x $y; $b = At $tx $ty; [Ui]::Drag($a[0], $a[1], $b[0], $b[1]) }
 function Retype([string]$text) { [Ui]::Press($CTRL, 0x41); [Ui]::Type($text) }
-function Shot([string]$name) {
+function Shot([string]$name, [bool]$screen = $false) {
     $script:n++
-    [Ui]::Shot((Join-Path (Resolve-Path $Out).Path ('{0:00}-{1}.png' -f $n, $name)))
+    [Ui]::Shot((Join-Path (Resolve-Path $Out).Path ('{0:00}-{1}.png' -f $n, $name)), $screen)
 }
 # The pictures as text, for whoever can only read the log.
 function Write-Shots {
@@ -554,13 +538,42 @@ Try-Part 'open' {
     Shot 'open-done'
     Stop-App
 }
+# A file is dragged out of a real folder window.
 Try-Part 'drop' {
     Start-App '' 'drop'
-    $script:file = Join-Path (Resolve-Path $Out).Path 'tha-file.pdf'
+    $from = Join-Path (Resolve-Path $Out).Path 'thu-muc-keo'
+    New-Item -ItemType Directory -Force $from | Out-Null
+    $script:file = Join-Path $from 'tha-file.pdf'
     Copy-Item (Join-Path $Samples 'chu-cheo.pdf') $file -Force
-    [Ui]::Drop($file, 300, 300)
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    $shell = New-Object -ComObject Shell.Application
+    $shell.Open($from)
+    $explorer = $null
+    for ($i = 0; $i -lt 60 -and -not $explorer; $i++) {
+        Start-Sleep -Milliseconds 250
+        $explorer = @($shell.Windows() | Where-Object { $_.LocationURL -like '*thu-muc-keo*' })[0]
+    }
+    if (-not $explorer) { throw 'The folder window does not open' }
+    try {
+        [Ui]::Beside([IntPtr]$explorer.HWND)
+        $row = $null
+        $isRow = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ControlTypeProperty), ([Windows.Automation.ControlType]::ListItem)
+        for ($i = 0; $i -lt 40 -and -not $row; $i++) {
+            Start-Sleep -Milliseconds 250
+            $row = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]$explorer.HWND).FindAll('Descendants', $isRow) | Where-Object { $_.Current.Name -like 'tha-file*' } | Select-Object -First 1
+        }
+        Shot 'folder' $true
+        if (-not $row) { throw 'The file is not in the folder window' }
+        $r = $row.Current.BoundingRectangle
+        "  the file is at $r"
+        [Ui]::Bring($r.Left + 40, $r.Top + $r.Height / 2, 250, 300)
+        Shot 'after-dropping' $true
+    }
+    finally { $explorer.Quit() }
+    [Ui]::Arrange($p.MainWindowHandle, 1008, 725) | Out-Null
     $p.Refresh()
     if ($p.MainWindowTitle -notlike 'tha-file.pdf*') { throw "The dropped file is not open; the title is '$($p.MainWindowTitle)'" }
+    "  the title is now '$($p.MainWindowTitle)'"
     Shot 'dropped'
     Stop-App
 }

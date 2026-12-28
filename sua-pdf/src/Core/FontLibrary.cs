@@ -302,6 +302,12 @@ namespace SuaPdf.Core
             return null;
         }
 
+        /// <summary>False for a font that only looks the same, like Arial instead of Helvetica.</summary>
+        public static bool IsCalled(FontFace f, PdfFont font)
+        {
+            return BaseKey(f.Family) == BaseKey(font.Name) || Key(f.PostScriptName) == Key(font.Name) || Key(f.FullName) == Key(font.Name);
+        }
+
         private FontFace FindNamed(PdfFont font)
         {
             FontFace f;

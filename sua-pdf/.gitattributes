@@ -1,4 +1,7 @@
 *.cmd text eol=crlf
 *.cs text eol=lf
+*.csproj text eol=lf
+*.manifest text eol=lf
+*.txt text eol=lf
 *.pdf binary
 *.ico binary
