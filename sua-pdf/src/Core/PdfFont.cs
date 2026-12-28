@@ -384,6 +384,30 @@ namespace SuaPdf.Core
             else if (k > (Bold ? 0.36 : 0.28)) Serif = true;
         }
 
+        /// <summary>
+        /// Programs that recognise the text of scanned pages often write it in a font that has the same box for every
+        /// letter, because nobody is meant to see it.
+        /// </summary>
+        /// <param name="page">The text of a page, to see which letters there are.</param>
+        internal bool HasOnlyBoxes(List<TextOp> page)
+        {
+            const int Enough = 5;
+            if (trueType == null) return false;
+            HashSet<int> codes = new HashSet<int>();
+            foreach (TextOp t in page)
+                if (t.State.Font == this)
+                    foreach (Glyph g in t.Glyphs) codes.Add(g.Char.Code);
+            RectD first = RectD.Empty, box;
+            int n = 0;
+            foreach (int c in codes)
+            {
+                if (!trueType.GlyphBox(IsComposite ? Gid(encoding.Cid(c)) : SimpleGid(c), out box)) continue;
+                if (n++ == 0) first = box;
+                else if (box.X0 != first.X0 || box.Y0 != first.Y0 || box.X1 != first.X1 || box.Y1 != first.Y1) return false;
+            }
+            return n >= Enough;
+        }
+
         /// <summary>What a typeface name says about serifs; null when it says nothing.</summary>
         internal static bool? HasSerifName(string name)
         {

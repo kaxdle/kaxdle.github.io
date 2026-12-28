@@ -343,6 +343,54 @@ def columns():
         f.write("\n".join(seen) + "\n")
 
 
+def scanned():
+    """A scanned page with the recognised text below the picture, in a font that has the same box for every letter. Tesseract writes them so."""
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+    from PIL import ImageFont
+
+    # Two pixels for every point.
+    im = Image.new("RGB", (840, 1190), (236, 224, 190))
+    d, font, text = ImageDraw.Draw(im), ImageFont.truetype(LIB + "LiberationSerif-Regular.ttf", 32), [b"BT 3 Tr"]
+    for i, t in enumerate(("Số hợp đồng: 2024/HĐ-15", "Bên A: Công ty Hoa Sen", "Bên B: Ông Trần Văn Bình", "Tổng số tiền: 45.000.000 đồng", "Ngày ký: 12/03/2024")):
+        x, y = 80, 140 + 90 * i
+        d.text((x, y), t, font=font, fill=(24, 34, 96), anchor="ls")
+        wide = d.textlength(t, font=font) / 2 / (8 * len(t))
+        text.append(b"/F1 16 Tf %.2f Tz 1 0 0 1 %d %d Tm <%s> Tj" % (100 * wide, x // 2, 595 - y // 2, t.encode("utf-16-be").hex().encode()))
+    photo = io.BytesIO()
+    im.save(photo, "JPEG", quality=80)
+
+    pen = TTGlyphPen(None)
+    for i, p in enumerate(((0, -200), (0, 800), (500, 800), (500, -200))):
+        (pen.lineTo if i else pen.moveTo)(p)
+    pen.closePath()
+    f = FontBuilder(1000, isTTF=True)
+    f.setupGlyphOrder([".notdef", "box"])
+    f.setupCharacterMap({})
+    f.setupGlyf({".notdef": TTGlyphPen(None).glyph(), "box": pen.glyph()})
+    f.setupHorizontalMetrics({".notdef": (500, 0), "box": (500, 0)})
+    f.setupHorizontalHeader(ascent=800, descent=-200)
+    f.setupPost(keepGlyphNames=False)
+    f.updateHead(created=0, modified=0)
+    f.font.recalcTimestamp = False
+    file = io.BytesIO()
+    f.font.save(file)
+
+    pack = lambda d, b, how=b"/Filter/FlateDecode": b"<<" + d + how + b"/Length %d>>\nstream\n" % len(b) + b + b"\nendstream"
+    table = b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /X def /CMapType 2 def\n1 begincodespacerange <0000> <FFFF> endcodespacerange\n"
+    table += b"1 beginbfrange\n<0000> <FFFF> <0000>\nendbfrange\nendcmap end end"
+    extra = [
+        b"<</Type/Font/Subtype/Type0/BaseFont/GlyphLessFont/Encoding/Identity-H/DescendantFonts[6 0 R]/ToUnicode 9 0 R>>",
+        b"<</Type/Font/Subtype/CIDFontType2/BaseFont/GlyphLessFont/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/CIDToGIDMap 8 0 R/DW 500/FontDescriptor 7 0 R>>",
+        b"<</Type/FontDescriptor/FontName/GlyphLessFont/Flags 5/FontBBox[0 -200 500 800]/ItalicAngle 0/Ascent 800/Descent -200/CapHeight 800/StemV 80/FontFile2 10 0 R>>",
+        pack(b"", zlib.compress(b"\0\1" * 65536, 9)),
+        pack(b"", zlib.compress(table, 9)),
+        pack(b"/Length1 %d" % len(file.getvalue()), zlib.compress(file.getvalue(), 9)),
+        pack(b"/Type/XObject/Subtype/Image/Width 840/Height 1190/ColorSpace/DeviceRGB/BitsPerComponent 8", photo.getvalue(), b"/Filter/DCTDecode"),
+    ]
+    raw_pdf("trang-quet.pdf", b"\n".join(text) + b" ET\nq 420 0 0 595 0 0 cm /Im1 Do Q", b"<</Font<</F1 5 0 R>>/XObject<</Im1 11 0 R>>>>", extra, box=b"[0 0 420 595]")
+
+
 def browser():
     """What browsers and the printer of Windows write: accents and digits whose meaning only a /Span tells, bold letters that are
     drawn as a Type 3 font standing on its head, fonts that are numbered instead of named, and a broken ToUnicode table."""
@@ -486,6 +534,7 @@ if __name__ == "__main__":
     columns()
     browser()
     pictures()
+    scanned()
     variants()
     for n in sorted(os.listdir(OUT)):
         print("%8d %s" % (os.path.getsize(os.path.join(OUT, n)), n))

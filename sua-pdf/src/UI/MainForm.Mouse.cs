@@ -555,13 +555,20 @@ namespace SuaPdf.UI
             return best == null ? otherwise : (int)(best[1] / best[0]) << 16 | (int)(best[2] / best[0]) << 8 | (int)(best[3] / best[0]);
         }
 
-        /// <summary>Visits the pixels of the drawn page inside a client rectangle, or a grid of them when there are many.</summary>
+        /// <summary>Visits the pixels of the page inside a client rectangle, or a grid of them when there are many.</summary>
         private void Pick(int page, Rectangle client, Action<int, int, int> see, int most = 20000)
         {
             Size full;
             Rectangle part, at = canvas.ClientRect(page);
-            Bitmap b = canvas.Picture(page, out full, out part);
-            if (b == null) return;
+            Bitmap b = canvas.Picture(page, out full, out part), own = null;
+            if (b == null)
+            {
+                // The screen shows what lies below, in other colours, or nothing yet.
+                full = at.Size;
+                part = Rectangle.Intersect(new Rectangle(client.X - at.X, client.Y - at.Y, client.Width, client.Height), new Rectangle(Point.Empty, full));
+                b = own = part.IsEmpty ? null : Plain(page, full, part);
+                if (b == null) return;
+            }
             double kx = full.Width / (double)at.Width, ky = full.Height / (double)at.Height;
             int step = Math.Max(1, (int)Math.Sqrt((double)client.Width * client.Height / most));
             for (int y = client.Top; y < client.Bottom; y += step)
@@ -570,6 +577,21 @@ namespace SuaPdf.UI
                     int px = (int)((x - at.X) * kx) - part.X, py = (int)((y - at.Y) * ky) - part.Y;
                     if (px >= 0 && py >= 0 && px < b.Width && py < b.Height) see(x, y, b.GetPixel(px, py).ToArgb() & 0xFFFFFF);
                 }
+            if (own != null) own.Dispose();
+        }
+
+        /// <summary>Part of a page the way it looks to everyone else; null when it cannot be drawn.</summary>
+        private Bitmap Plain(int page, Size full, Rectangle part)
+        {
+            try
+            {
+                int version;
+                using (PagePicture p = new PagePicture(session.PageFile(page, out version), null)) return p.Draw(full, part);
+            }
+            catch (PdfException)
+            {
+                return null;
+            }
         }
 
         // ---------------------------------------------------------------- writing

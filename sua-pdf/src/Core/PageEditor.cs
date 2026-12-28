@@ -333,25 +333,30 @@ namespace SuaPdf.Core
 
         /// <summary>
         /// A file with nothing but the text of a page, to lay over a faded picture of the page. Text that lies
-        /// under something, and text that is never painted at all, get a colour of their own.
+        /// under something, and text that is never painted at all, get a colour of their own. Letters that are nothing
+        /// but boxes only mark their place, or they would hide what can be read there.
         /// </summary>
         public static byte[] TextOnly(PageModel m, int covered, int invisible)
         {
             PageEditor e = new PageEditor(m, null, null);
             Draft d = e.DraftFor(m.Root);
+            const double Faint = 0.2;
             Look plain = new Look { ToFront = true }, under = new Look { ToFront = true, Color = covered, Alpha = 1 }, unseen = new Look { Reveal = true, Color = invisible, Alpha = 1 };
+            Look underBox = new Look { ToFront = true, Color = covered, Alpha = Faint }, unseenBox = new Look { Reveal = true, Color = invisible, Alpha = Faint };
             ByteWriter hidden = new ByteWriter();
+            Dictionary<PdfFont, bool> known = new Dictionary<PdfFont, bool>();
             foreach (TextOp t in m.Texts)
             {
-                bool ghost = t.State.Tr == 3 || t.State.Tr == 7;
+                bool ghost = t.State.Tr == 3 || t.State.Tr == 7, boxes;
+                if (!known.TryGetValue(t.State.Font, out boxes)) known[t.State.Font] = boxes = t.State.Font.HasOnlyBoxes(m.Texts);
                 for (int i = 0; i < t.Glyphs.Length && !t.Hidden;)
                 {
                     bool c = t.Glyphs[i].Covered;
-                    Look look = ghost ? unseen : c ? under : plain;
+                    Look look = ghost ? (boxes ? unseenBox : unseen) : !c ? plain : boxes ? underBox : under;
                     List<Show> part = new List<Show>();
                     for (; i < t.Glyphs.Length && t.Glyphs[i].Covered == c; i++) part.Add(new Show { X = t.Glyphs[i].X, Char = t.Glyphs[i].Char, Look = look });
                     // What someone turns this view on for goes on top of everything else.
-                    e.Standalone(look == under ? hidden : d.Tail, d, t, part, look, m.Root.StartCtm);
+                    e.Standalone(!ghost && c ? hidden : d.Tail, d, t, part, look, m.Root.StartCtm);
                 }
             }
             d.Tail.Bytes(hidden.Buffer, 0, hidden.Length);

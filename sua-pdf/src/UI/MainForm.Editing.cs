@@ -357,7 +357,8 @@ namespace SuaPdf.UI
             writing = null;
             ResetChange();
             outlines = new List<Quad> { l.Box };
-            bool under = l.Line != null && (l.Covered || l.Line.Covered);
+            // What was recognised on a scanned page often lies below the picture, but it is the picture that has to be seen then.
+            bool under = l.Line != null && !l.Line.Invisible && (l.Covered || l.Line.Covered);
             if (under && !canvas.Through)
             {
                 canvas.Through = true;
@@ -466,24 +467,32 @@ namespace SuaPdf.UI
             }
         }
 
+        /// <summary>Goes on to the line that comes next for whoever reads the page, or back to the one before.</summary>
         private void StepLine(int by)
         {
             if (chosen.Count != 1 || chosen[0].Line == null) return;
+            PointD from = chosen[0].Line.Origin;
+            double size = chosen[0].Line.Size;
             Settle();
-            if (chosen.Count == 0) return;
+            PageModel m = session.Model(Page);
             List<Layer> all = new List<Layer>();
-            foreach (TextLine l in model.Lines)
+            foreach (TextLine l in m.Lines)
                 if (!l.Hidden && l.Text.Trim().Length > 0) all.Add(new Layer(l) { Covered = l.Covered });
-            Matrix d = model.Page.ToDisplay;
-            all.Sort(delegate(Layer a, Layer b)
-            {
-                PointD p = d.Apply(a.Line.Origin), q = d.Apply(b.Line.Origin);
-                return Math.Abs(p.Y - q.Y) > 0.4 * Math.Min(a.Line.Size, b.Line.Size) ? p.Y.CompareTo(q.Y) : p.X.CompareTo(q.X);
-            });
-            int i = all.FindIndex(delegate(Layer l) { return l.Is(chosen[0]); });
             if (all.Count == 0) return;
-            Choose(model, all[(i + by + all.Count) % all.Count], -1);
+            Matrix d = m.Page.ToDisplay;
+            all.Sort(delegate(Layer a, Layer b) { return InOrder(d.Apply(a.Line.Origin), d.Apply(b.Line.Origin), Math.Min(a.Line.Size, b.Line.Size)); });
+            int i = chosen.Count == 1 ? all.FindIndex(delegate(Layer l) { return l.Is(chosen[0]); }) : -1;
+            if (i < 0)
+            {
+                // It was deleted, or written anew over a scanned page: go on from its place.
+                PointD place = d.Apply(from) + new PointD(size / 2, 0);
+                i = all.FindLastIndex(delegate(Layer l) { return InOrder(d.Apply(l.Line.Origin), place, Math.Min(l.Line.Size, size)) <= 0; });
+                if (by < 0 && (i < 0 || (all[i].Line.Origin - from).Length > size)) i++;
+            }
+            Choose(m, all[(i + by + all.Count) % all.Count], -1);
         }
+
+        private static int InOrder(PointD a, PointD b, double size) { return Math.Abs(a.Y - b.Y) > 0.4 * size ? a.Y.CompareTo(b.Y) : a.X.CompareTo(b.X); }
 
         // ---------------------------------------------------------------- the change in progress
 

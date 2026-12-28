@@ -133,17 +133,22 @@ public static class Ui
     public static string Font(string start)
     {
         string name = "";
-        EnumChildWindows(Window, delegate(IntPtr h, IntPtr l)
+        // Every letter that is typed shows the page with another font.
+        for (int i = 0; i < 40; i++)
         {
-            StringBuilder s = new StringBuilder(200);
-            GetClassName(h, s, s.Capacity);
-            if (s.ToString().IndexOf("COMBOBOX", StringComparison.OrdinalIgnoreCase) < 0) return true;
-            SendMessage(h, 0xD, (IntPtr)200, s);
-            name = s.ToString();
-            return false;
-        }, IntPtr.Zero);
-        if (!name.StartsWith(start)) throw new Exception("The font is '" + name + "' instead of '" + start + "'");
-        return "  font: " + name;
+            EnumChildWindows(Window, delegate(IntPtr h, IntPtr l)
+            {
+                StringBuilder s = new StringBuilder(200);
+                GetClassName(h, s, s.Capacity);
+                if (s.ToString().IndexOf("COMBOBOX", StringComparison.OrdinalIgnoreCase) < 0) return true;
+                SendMessage(h, 0xD, (IntPtr)200, s);
+                name = s.ToString();
+                return false;
+            }, IntPtr.Zero);
+            if (name.StartsWith(start)) return "  font: " + name;
+            Thread.Sleep(100);
+        }
+        throw new Exception("The font is '" + name + "' instead of '" + start + "'");
     }
 
     static void Reach(string text, int x, int y)
@@ -620,14 +625,14 @@ Try-Part 'add, cover, erase' {
     [Ui]::Click(489, 23)
     Drag-Page 80 604 512 553
     Shot 'erased'
-    # Moving something with the mouse.
-    Drag-Page 130 499 180 460
+    # Moving something with the mouse, to where nothing is any more.
+    Drag-Page 130 499 200 578
     Shot 'moved'
     # A little more, without catching on other lines. Windows must not take Alt for the way to a menu.
     [Ui]::Hold($ALT)
-    Drag-Page 180 460 184 456
+    Drag-Page 200 578 204 574
     [Ui]::Release($ALT)
-    Click-Page 184 456
+    Click-Page 204 574
     [Ui]::Press($END)
     [Ui]::Type(' (dời)')
     Shot 'moved-with-alt'
@@ -786,6 +791,30 @@ Try-Part 'pictures' {
     Expect-Picture 220 503.6 310.2 560
     Expect-Color 40 535 40 200 40
     Expect-Color 90 535 200 40 40
+}
+# A scanned page, with the recognised text below the picture. What is written there has to look as if it had been on the paper.
+Try-Part 'scanned' {
+    Start-App 'trang-quet.pdf' 'trang-quet.pdf'
+    Click-Page 90 530
+    Shot 'scanned-line'
+    Retype 'Số hợp đồng: 7/HĐ'
+    [Ui]::Press($TAB)
+    Retype 'Bên A: Ông Lê Nam'
+    [Ui]::Press($ENTER)
+    # The colours come from the paper even while something else is on the screen.
+    [Ui]::Press($CTRL, 0x48)
+    Click-Page 90 440
+    Retype 'Bên B: Bà Mai'
+    Shot 'scanned-through'
+    [Ui]::Press($ENTER)
+    [Ui]::Press($CTRL, 0x48)
+    Start-Sleep -Milliseconds 400
+    Shot 'scanned-done'
+    Save-App
+    Stop-App
+    Expect 'Số hợp đồng: 7/HĐ', 'Bên A: Ông Lê Nam', 'Bên B: Bà Mai', 'Ngày ký: 12/03/2024', '-2024/HĐ-15', '-Hoa Sen', '-Trần Văn Bình'
+    # There was writing at these places before.
+    foreach ($y in 530, 485, 440) { Expect-Color 185 $y 236 224 190 }
 }
 Try-Part 'password' {
     Start-App 'mahoa-aes256.pdf' 'mat-khau.pdf'
